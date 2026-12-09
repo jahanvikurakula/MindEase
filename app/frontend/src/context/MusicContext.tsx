@@ -4,6 +4,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { musicApi, MusicCategory, MusicTrack, PlaylistRecord } from "../api/mindease-api";
+import { useAuth } from "./AuthContext";
 
 export const MUSIC_CATEGORIES: MusicCategory[] = [
     "Relaxation",
@@ -128,6 +129,7 @@ function probeAudioDuration(file: File): Promise<number> {
 }
 
 export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    const { authReady, authRequired, user } = useAuth();
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const [uploadedTracks, setUploadedTracks] = useState<MusicTrack[]>([]);
     const [favorites, setFavorites] = useState<string[]>([]);
@@ -185,9 +187,18 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
     }, [isLooping]);
 
-    // Load user tracks, favorites, and playlists from SQLite
+    // Load user tracks, favorites, and playlists from backend
     useEffect(() => {
+        if (!authReady) return;
+        if (authRequired && !user) {
+            setUploadedTracks([]);
+            setFavorites([]);
+            setPlaylists([]);
+            setLoading(false);
+            return;
+        }
         let cancelled = false;
+        setLoading(true);
         (async () => {
             try {
                 const [trackRes, plRes] = await Promise.all([musicApi.listTracks(), musicApi.listPlaylists()]);
@@ -207,7 +218,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [authReady, authRequired, user?.id]);
 
     const playTrack = useCallback(
         (track: MusicTrack, customQueue?: MusicTrack[]) => {

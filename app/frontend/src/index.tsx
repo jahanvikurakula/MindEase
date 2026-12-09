@@ -11,8 +11,10 @@ import { HelmetProvider } from "react-helmet-async";
 import "./index.css";
 
 import { ThemeProvider } from "./context/ThemeContext";
+import { AuthProvider } from "./context/AuthContext";
 import { AppDataProvider } from "./context/AppDataContext";
 import { MusicProvider } from "./context/MusicContext";
+import { AuthGate } from "./components/Auth/AuthGate";
 import { AppLayout } from "./components/Layout/AppLayout";
 
 // ── Lazy page imports with stale-chunk reload recovery ─────────────────────
@@ -159,11 +161,15 @@ root.render(
     <React.StrictMode>
         <HelmetProvider>
             <ThemeProvider>
-                <AppDataProvider>
-                    <MusicProvider>
-                        <RouterProvider router={router} />
-                    </MusicProvider>
-                </AppDataProvider>
+                <AuthProvider>
+                    <AuthGate>
+                        <AppDataProvider>
+                            <MusicProvider>
+                                <RouterProvider router={router} />
+                            </MusicProvider>
+                        </AppDataProvider>
+                    </AuthGate>
+                </AuthProvider>
             </ThemeProvider>
         </HelmetProvider>
     </React.StrictMode>

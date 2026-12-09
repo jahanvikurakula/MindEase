@@ -8,7 +8,7 @@ export default defineConfig({
         preserveSymlinks: true
     },
     build: {
-        outDir: "../backend/static",
+        outDir: process.env.VERCEL ? "dist" : "../backend/static",
         emptyOutDir: true,
         sourcemap: true,
         rollupOptions: {

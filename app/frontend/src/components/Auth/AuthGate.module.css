@@ -1,0 +1,109 @@
+.centerScreen,
+.authPage {
+    min-height: 100vh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 1.5rem;
+    position: relative;
+}
+
+.loaderIcon {
+    font-size: 2.2rem;
+    margin-bottom: 0.75rem;
+    animation: pulse 2s ease-in-out infinite;
+}
+
+.authCard {
+    width: 100%;
+    max-width: 410px;
+    padding: 2rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    position: relative;
+    z-index: 2;
+}
+
+.brand {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.logoIcon {
+    width: 48px;
+    height: 48px;
+    background: var(--grad-teal);
+    border-radius: var(--radius-lg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+    box-shadow: var(--shadow-sm);
+}
+
+.title {
+    font-size: 1.7rem;
+    font-family: var(--font-display);
+}
+
+.subtitle {
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+}
+
+.form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.submitBtn {
+    margin-top: 0.35rem;
+    width: 100%;
+}
+
+.switchBtn {
+    background: transparent;
+    border: none;
+    color: var(--me-blue);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: var(--font-sans);
+}
+
+.errorBox {
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: var(--crisis-bg);
+    border: 1px solid var(--crisis-border);
+    color: var(--crisis-text);
+    font-size: 0.82rem;
+}
+
+.infoBox {
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-md);
+    background: rgba(110, 198, 198, 0.14);
+    border: 1px solid rgba(110, 198, 198, 0.4);
+    color: var(--text-primary);
+    font-size: 0.82rem;
+}

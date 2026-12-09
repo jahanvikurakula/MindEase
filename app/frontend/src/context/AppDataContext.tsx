@@ -6,6 +6,7 @@
  */
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { moodsApi, journalApi, clearBackendUserData } from "../api/mindease-api";
+import { useAuth } from "./AuthContext";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 export type MoodCategory = "student" | "professional";
@@ -110,72 +111,85 @@ function uid(): string {
 
 // ── Provider ──────────────────────────────────────────────────────────────────
 export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+    const { authReady, authRequired, user } = useAuth();
     const [moodEntries, setMoodEntries] = useState<MoodEntry[]>(() => load("me_moods", []));
     const [journalEntries, setJournalEntries] = useState<JournalEntry[]>(() => load("me_journal", []));
     const [profile, setProfile] = useState<UserProfile>(() => load("me_profile", defaultProfile));
     const [dataSyncError, setDataSyncError] = useState<string | null>(null);
 
-    // Keep localStorage cache synchronized as backup
+    // Keep localStorage cache synchronized ONLY in Local Mode (never cache hosted user data in shared localStorage)
     useEffect(() => {
-        save("me_moods", moodEntries);
-    }, [moodEntries]);
+        if (!authRequired) save("me_moods", moodEntries);
+    }, [moodEntries, authRequired]);
     useEffect(() => {
-        save("me_journal", journalEntries);
-    }, [journalEntries]);
+        if (!authRequired) save("me_journal", journalEntries);
+    }, [journalEntries, authRequired]);
     useEffect(() => {
         save("me_profile", profile);
     }, [profile]);
 
-    // Initial hydration & one-time migration of existing localStorage records into SQLite
+    // Hydrate from backend; migrate localStorage ONLY in Local Mode
     useEffect(() => {
+        if (!authReady) return;
+        if (authRequired && !user) {
+            setMoodEntries([]);
+            setJournalEntries([]);
+            return;
+        }
         let cancelled = false;
         (async () => {
             try {
                 const [remoteMoods, remoteJournal] = await Promise.all([moodsApi.list(), journalApi.list()]);
                 if (cancelled) return;
 
-                const localMoods = load<MoodEntry[]>("me_moods", []);
-                const remoteMoodIds = new Set(remoteMoods.map(m => m.id));
-                const missingMoods = localMoods.filter(m => !remoteMoodIds.has(m.id));
-                if (missingMoods.length > 0) {
-                    await Promise.all(
-                        missingMoods.map(m =>
-                            moodsApi.create({
-                                ...m,
-                                category: m.category || "student",
-                                factors: m.factors || {}
-                            })
-                        )
-                    );
-                }
+                if (!authRequired) {
+                    const localMoods = load<MoodEntry[]>("me_moods", []);
+                    const remoteMoodIds = new Set(remoteMoods.map(m => m.id));
+                    const missingMoods = localMoods.filter(m => !remoteMoodIds.has(m.id));
+                    if (missingMoods.length > 0) {
+                        await Promise.all(
+                            missingMoods.map(m =>
+                                moodsApi.create({
+                                    ...m,
+                                    category: m.category || "student",
+                                    factors: m.factors || {}
+                                })
+                            )
+                        );
+                    }
 
-                const localJournal = load<JournalEntry[]>("me_journal", []);
-                const remoteJournalIds = new Set(remoteJournal.map(j => j.id));
-                const missingJournal = localJournal.filter(j => !remoteJournalIds.has(j.id));
-                if (missingJournal.length > 0) {
-                    await Promise.all(missingJournal.map(j => journalApi.create(j)));
-                }
+                    const localJournal = load<JournalEntry[]>("me_journal", []);
+                    const remoteJournalIds = new Set(remoteJournal.map(j => j.id));
+                    const missingJournal = localJournal.filter(j => !remoteJournalIds.has(j.id));
+                    if (missingJournal.length > 0) {
+                        await Promise.all(missingJournal.map(j => journalApi.create(j)));
+                    }
 
-                const [finalMoods, finalJournal] =
-                    missingMoods.length > 0 || missingJournal.length > 0
-                        ? await Promise.all([moodsApi.list(), journalApi.list()])
-                        : [remoteMoods, remoteJournal];
+                    const [finalMoods, finalJournal] =
+                        missingMoods.length > 0 || missingJournal.length > 0
+                            ? await Promise.all([moodsApi.list(), journalApi.list()])
+                            : [remoteMoods, remoteJournal];
 
-                if (!cancelled) {
-                    setMoodEntries(finalMoods as MoodEntry[]);
-                    setJournalEntries(finalJournal as JournalEntry[]);
+                    if (!cancelled) {
+                        setMoodEntries(finalMoods as MoodEntry[]);
+                        setJournalEntries(finalJournal as JournalEntry[]);
+                        setDataSyncError(null);
+                    }
+                } else {
+                    setMoodEntries(remoteMoods as MoodEntry[]);
+                    setJournalEntries(remoteJournal as JournalEntry[]);
                     setDataSyncError(null);
                 }
             } catch (err: any) {
                 if (!cancelled) {
-                    console.warn("SQLite sync unavailable, using cached local data:", err?.message);
+                    console.warn("Backend data sync unavailable:", err?.message);
                 }
             }
         })();
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [authReady, authRequired, user?.id]);
 
     // ── Mood ─────────────────────────────────────────────────────────────────
     const addMoodEntry = useCallback((entry: Omit<MoodEntry, "id" | "timestamp">) => {

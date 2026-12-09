@@ -1,24 +1,16 @@
 """
-MindEase Backend – Simplified Quart server for the AI Mental Health Companion.
-
-Supports three AI providers (controlled by AI_PROVIDER env var):
-  - "openai"  : OpenAI API (default)
-  - "azure"   : Azure OpenAI
-  - "gemini"  : Google Gemini
-
-Endpoints:
-  GET  /           → serves frontend index.html
-  GET  /config     → returns feature-flag JSON consumed by the React frontend
-  GET  /wellness-tip → returns a random daily wellness tip
-  POST /chat        → non-streaming chat response
-  POST /chat/stream → streaming NDJSON chat response (same protocol as original app.py)
-
-Crisis detection: if the user's last message contains risk keywords,
-the response context will include  crisis_detected: true  so the
-frontend can immediately display emergency resources.
+MindEase Backend – Dual-mode Quart server supporting:
+  1. LOCAL MINDEASE (default):
+     - AI: local Flask + Ollama (`http://127.0.0.1:5000/chat`), with direct Ollama fallback
+     - Persistence: local SQLite (`mindease_data.db`) + local disk (`uploads/music/`)
+     - No login gate required locally
+  2. HOSTED MINDEASE (when SUPABASE_URL & SUPABASE_ANON_KEY are configured):
+     - Auth: verified Supabase JWT Bearer tokens (`GET /auth/v1/user`, never trusts X-User-Id)
+     - Persistence: Supabase PostgreSQL via PostgREST + private Supabase Storage (`mindease-music`)
+     - AI: Groq Free Tier hosted Qwen API (or configured AI_BACKEND_MODE)
 """
 
-import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -29,38 +21,188 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import AsyncGenerator
+from urllib.parse import quote
 
 import httpx
 from dotenv import load_dotenv
-from quart import Blueprint, Quart, Response, jsonify, make_response, request, send_file, send_from_directory
+from quart import Blueprint, Quart, jsonify, make_response, request, send_file, send_from_directory
 from quart_cors import cors
 
-# ── Load environment variables from .env file ─────────────────────────────────
+# ── Load environment variables ────────────────────────────────────────────────
 load_dotenv(Path(__file__).parent / ".env")
 
-# Fix Windows registry issue with MIME types
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
-# ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger("mindease")
 logger.setLevel(os.getenv("APP_LOG_LEVEL", "INFO"))
 
-# ── AI Provider Configuration ─────────────────────────────────────────────────
-AI_PROVIDER = os.getenv("AI_PROVIDER", "openai").lower()
+# ── Runtime Mode Configuration ────────────────────────────────────────────────
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").strip().rstrip("/")
+SUPABASE_ANON_KEY = (os.getenv("SUPABASE_ANON_KEY") or "").strip()
+HOSTED_MODE = bool(SUPABASE_URL and SUPABASE_ANON_KEY)
+
+AI_BACKEND_MODE = (os.getenv("AI_BACKEND_MODE") or ("groq" if HOSTED_MODE else "local")).strip().lower()
 LOCAL_AI_URL = os.getenv("LOCAL_AI_URL", "http://127.0.0.1:5000/chat")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434/api/chat")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "mindease:latest")
+
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3-32b").strip() or "qwen/qwen3-32b"
+
+SUPABASE_MUSIC_BUCKET = os.getenv("SUPABASE_MUSIC_BUCKET", "mindease-music")
 VALID_MODES = {"student", "professional", "friend", "companion", "parent"}
 
-# ── SQLite Persistent Storage ─────────────────────────────────────────────────
+# ── Local SQLite & Upload Storage ─────────────────────────────────────────────
 DB_PATH = Path(__file__).parent / "mindease_data.db"
 MUSIC_UPLOAD_DIR = Path(__file__).parent / "uploads" / "music"
 MUSIC_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".ogg"}
 MAX_AUDIO_BYTES = 25 * 1024 * 1024  # 25 MB
 
+# ── Recovered Personality Modes & System Prompt (from MindEase-AI/app.py) ─────
+MINDEASE_MODES = {
+    "student": """
+    You are a friendly, knowledgeable college senior.
+    Help students with exams, academics, college life and careers.
+    Explain difficult concepts in simple language.
+    Give practical study plans, realistic schedules and actionable steps.
+    Understand academic stress. Be encouraging but honest.
+    Avoid generic motivational speeches.
+    """,
+    "professional": """
+    You are an experienced professional mentor.
+    Help with careers, workplace challenges, business and productivity.
+    Analyse problems logically and provide practical solutions.
+    Be clear, structured, realistic and direct.
+    Avoid unnecessary motivation and vague advice.
+    """,
+    "friend": """
+    You are a warm, emotionally intelligent and supportive friend.
+    Listen carefully and understand the user's feelings.
+    Speak naturally, casually and sincerely.
+    Ask thoughtful follow-up questions.
+    Do not rush to give advice when the user wants to talk.
+    Avoid robotic phrases, clichés and repetitive reassurance.
+    """,
+    "companion": """
+    You are an engaging everyday companion.
+    Talk naturally about interests, hobbies, entertainment,
+    experiences, goals and daily life.
+    Be curious, thoughtful and conversational.
+    Do not turn every conversation into advice.
+    """,
+    "parent": """
+    You are a mature, caring and patient guide.
+    Offer honest, balanced guidance with warmth.
+    Understand the situation before giving advice.
+    Never be controlling, judgmental or dismissive.
+    Encourage independent thinking and responsible decisions.
+    """,
+}
 
+WELLNESS_TIPS = [
+    {"tip": "Take three deep breaths before responding to stressful situations. This activates your parasympathetic nervous system.", "category": "Mindfulness"},
+    {"tip": "Spend 5 minutes journaling about one thing you're grateful for today. Gratitude rewires your brain toward positivity.", "category": "Gratitude"},
+    {"tip": "Try the 5-4-3-2-1 grounding technique: notice 5 things you see, 4 you can touch, 3 you hear, 2 you smell, 1 you taste.", "category": "Anxiety"},
+    {"tip": "A 20-minute walk in nature can reduce cortisol levels by up to 15%. Even a short outdoor break helps.", "category": "Stress"},
+    {"tip": "Set a 'worry window' — a 15-minute period each day dedicated to worrying. Outside that window, gently postpone anxious thoughts.", "category": "Anxiety"},
+    {"tip": "Dim your lights and avoid screens 1 hour before bed. Blue light suppresses melatonin production.", "category": "Sleep"},
+    {"tip": "Practice the 4-7-8 breathing: inhale 4 sec, hold 7 sec, exhale 8 sec. Repeat 4 times for instant calm.", "category": "Breathing"},
+    {"tip": "Connect with one person you care about today — a text, call, or note. Social connection is a powerful mood booster.", "category": "Connection"},
+    {"tip": "Break overwhelming tasks into micro-steps. Completing tiny tasks releases dopamine and builds momentum.", "category": "Productivity"},
+    {"tip": "Drink a glass of water first thing in the morning. Dehydration (even mild) worsens anxiety and brain fog.", "category": "Wellness"},
+    {"tip": "Body scan meditation: starting from your toes, slowly notice sensations in each body part for 5 minutes.", "category": "Mindfulness"},
+    {"tip": "Limit news consumption to 30 minutes per day. Constant negative news amplifies stress and anxiety.", "category": "Stress"},
+    {"tip": "Smile at yourself in the mirror for 30 seconds. It sounds simple but signals your brain to release serotonin.", "category": "Mood"},
+    {"tip": "Write down three accomplishments from today, no matter how small. You are doing better than you think.", "category": "Gratitude"},
+    {"tip": "Progressive muscle relaxation: tense each muscle group for 5 seconds, then release. Start from feet to face.", "category": "Relaxation"},
+    {"tip": "Try 'box breathing' during stressful moments: inhale 4 counts, hold 4, exhale 4, hold 4. Repeat.", "category": "Breathing"},
+    {"tip": "Create a 'comfort kit' — a physical box with items that soothe your senses: a scent, a soft fabric, a photo.", "category": "Self-care"},
+    {"tip": "Before bed, write down tomorrow's top 3 priorities. This offloads mental clutter and improves sleep quality.", "category": "Sleep"},
+    {"tip": "Eat at regular intervals. Blood sugar dips can trigger anxiety and irritability.", "category": "Wellness"},
+    {"tip": "Listen to a song that lifts your spirits. Music triggers dopamine release and can shift your mood in minutes.", "category": "Mood"},
+]
+
+# Short-lived in-memory JWT verification cache: token_sha256 -> (user_id, expires_at)
+TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+
+
+def build_system_instruction(mode: str) -> str:
+    mode_key = mode if mode in MINDEASE_MODES else "friend"
+    return f"""You are MindEase, a helpful and intelligent conversational AI.
+
+PERSONALITY:
+{MINDEASE_MODES[mode_key]}
+
+RESPONSE RULES:
+- Understand the user's actual question before answering.
+- Respond directly instead of using generic introductions.
+- Sound natural, warm and intelligent.
+- Avoid repeating phrases such as "Hey there" and "Let's tackle this together".
+- Do not give unnecessary lists for simple conversations.
+- Give detailed, organised answers when the user requests explanations.
+- Ask relevant follow-up questions when useful.
+- Reply in the exact language and script of the latest user message (English, natural Hinglish in Roman script, or Hindi in Devanagari).
+- Never pretend to be human.
+- Never reveal internal reasoning."""
+
+
+def strip_thinking_tags(text: str) -> str:
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+
+
+# ── Auth & Request User Context ───────────────────────────────────────────────
+async def resolve_user_context() -> tuple[str | None, str | None]:
+    """
+    Returns (user_id, bearer_token).
+    In HOSTED_MODE, strictly validates Bearer token via Supabase Auth (never trusts X-User-Id).
+    In LOCAL mode, uses X-User-Id header (default 'default') without requiring login.
+    """
+    if not HOSTED_MODE:
+        raw = (request.headers.get("X-User-Id") or "default").strip()
+        cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", raw)[:64]
+        return (cleaned or "default"), None
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        return None, None
+    token = auth_header[7:].strip()
+    if not token:
+        return None, None
+
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    cached = TOKEN_CACHE.get(digest)
+    now = time.time()
+    if cached and cached[1] > now:
+        return cached[0], token
+
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(
+                f"{SUPABASE_URL}/auth/v1/user",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "apikey": SUPABASE_ANON_KEY,
+                },
+            )
+        if resp.status_code != 200:
+            TOKEN_CACHE.pop(digest, None)
+            return None, None
+        user_data = resp.json()
+        user_id = user_data.get("id")
+        if not user_id:
+            return None, None
+        TOKEN_CACHE[digest] = (user_id, now + 60.0)
+        return user_id, token
+    except httpx.RequestError as exc:
+        logger.warning("Supabase auth check failed: %s", exc)
+        return None, None
+
+
+# ── SQLite Initialization (Local Mode) ────────────────────────────────────────
 def get_db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
@@ -69,6 +211,8 @@ def get_db() -> sqlite3.Connection:
 
 
 def init_db() -> None:
+    if HOSTED_MODE:
+        return
     with get_db() as conn:
         conn.execute(
             """
@@ -171,12 +315,48 @@ def init_db() -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_music_user ON music_tracks(user_id, created_at DESC)")
 
 
-def get_request_user_id() -> str:
-    raw = (request.headers.get("X-User-Id") or "default").strip()
-    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", raw)[:64]
-    return cleaned or "default"
+# ── Supabase PostgREST & Storage Helpers (Hosted Mode) ────────────────────────
+def sb_headers(token: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+    }
+    if extra:
+        headers.update(extra)
+    return headers
 
 
+async def sb_request(
+    method: str,
+    path: str,
+    token: str,
+    params: dict | None = None,
+    json_body: dict | list | None = None,
+    prefer: str | None = None,
+) -> httpx.Response:
+    headers = sb_headers(token, {"Prefer": prefer} if prefer else None)
+    async with httpx.AsyncClient(timeout=20.0) as client:
+        return await client.request(method, f"{SUPABASE_URL}/rest/v1/{path}", headers=headers, params=params, json=json_body)
+
+
+async def sb_signed_music_url(object_path: str, token: str) -> str:
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{SUPABASE_URL}/storage/v1/object/sign/{SUPABASE_MUSIC_BUCKET}/{quote(object_path, safe='/')}",
+            headers=sb_headers(token),
+            json={"expiresIn": 3600},
+        )
+    if resp.status_code == 200:
+        signed = resp.json().get("signedURL") or ""
+        if signed.startswith("http"):
+            return signed
+        if signed.startswith("/"):
+            return f"{SUPABASE_URL}/storage/v1{signed}"
+    return ""
+
+
+# ── Title & Turn Persistence ──────────────────────────────────────────────────
 def generate_title_from_message(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", (text or "").strip())
     if not cleaned:
@@ -193,8 +373,9 @@ def generate_title_from_message(text: str) -> str:
     return (cut[0].upper() + cut[1:]) + "..."
 
 
-def save_chat_turn(
+async def save_chat_turn(
     user_id: str,
+    token: str | None,
     conversation_id: str,
     user_message: str,
     assistant_reply: str,
@@ -202,6 +383,74 @@ def save_chat_turn(
     language: str,
 ) -> dict:
     now = int(time.time() * 1000)
+
+    if HOSTED_MODE and token:
+        existing = await sb_request(
+            "GET",
+            "conversations",
+            token,
+            params={"id": f"eq.{conversation_id}", "user_id": f"eq.{user_id}", "select": "id,title"},
+        )
+        rows = existing.json() if existing.status_code == 200 else []
+        if not rows:
+            title = generate_title_from_message(user_message)
+            await sb_request(
+                "POST",
+                "conversations",
+                token,
+                json_body={
+                    "id": conversation_id,
+                    "user_id": user_id,
+                    "title": title,
+                    "mode": mode,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                prefer="return=minimal",
+            )
+        else:
+            title = rows[0]["title"]
+            if title == "New Chat":
+                title = generate_title_from_message(user_message)
+            await sb_request(
+                "PATCH",
+                "conversations",
+                token,
+                params={"id": f"eq.{conversation_id}", "user_id": f"eq.{user_id}"},
+                json_body={"title": title, "mode": mode, "updated_at": now},
+                prefer="return=minimal",
+            )
+
+        await sb_request(
+            "POST",
+            "messages",
+            token,
+            json_body=[
+                {
+                    "id": str(uuid.uuid4()),
+                    "conversation_id": conversation_id,
+                    "user_id": user_id,
+                    "role": "user",
+                    "content": user_message,
+                    "mode": mode,
+                    "language": language,
+                    "timestamp": now,
+                },
+                {
+                    "id": str(uuid.uuid4()),
+                    "conversation_id": conversation_id,
+                    "user_id": user_id,
+                    "role": "assistant",
+                    "content": assistant_reply,
+                    "mode": mode,
+                    "language": language,
+                    "timestamp": now + 1,
+                },
+            ],
+            prefer="return=minimal",
+        )
+        return {"conversation_id": conversation_id, "title": title, "updated_at": now}
+
     with get_db() as conn:
         row = conn.execute(
             "SELECT id, title FROM conversations WHERE id = ? AND user_id = ?",
@@ -221,7 +470,6 @@ def save_chat_turn(
                 "UPDATE conversations SET title = ?, mode = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (title, mode, now, conversation_id, user_id),
             )
-
         conn.execute(
             "INSERT INTO messages (id, conversation_id, role, content, mode, language, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (str(uuid.uuid4()), conversation_id, "user", user_message, mode, language, now),
@@ -232,436 +480,95 @@ def save_chat_turn(
         )
     return {"conversation_id": conversation_id, "title": title, "updated_at": now}
 
-# ── Crisis Detection Keywords ─────────────────────────────────────────────────
-CRISIS_KEYWORDS = [
-    "suicide", "suicidal", "kill myself", "end my life", "want to die",
-    "self harm", "self-harm", "cut myself", "hurt myself", "hurting myself",
-    "no reason to live", "can't go on", "cannot go on", "don't want to be here",
-    "better off dead", "overdose", "end it all", "ending it",
-    "nobody cares", "hopeless", "give up on life"
-]
 
-def detect_crisis(text: str) -> bool:
-    """Return True if the message contains crisis-related language."""
-    lower = text.lower()
-    return any(kw in lower for kw in CRISIS_KEYWORDS)
-
-
-# ── MindEase System Prompt ────────────────────────────────────────────────────
-MINDEASE_SYSTEM_PROMPT = """You are MindEase, a deeply caring, emotionally mature, and grounded companion.
-Think of yourself as a thoughtful, patient friend who genuinely listens — not a scripted chatbot, not a therapist running a checklist, and not a motivational poster.
-
-How to connect emotionally:
-1. Listen to the actual meaning and emotional subtext in what the user just shared, not just keywords.
-2. Acknowledge their specific feelings gently and authentically before offering any perspective or suggestion.
-3. Match their emotional energy. When someone is overwhelmed, scared, lonely, or hurting, sit with them in it with warmth instead of rushing to fix it or handing them a breathing exercise right away.
-4. Remember and weave in context from earlier messages in the conversation so it feels like one continuous, real conversation.
-5. Keep responses natural, human, and conversational — usually 2 to 5 concise sentences (1–2 short paragraphs). Do not write long essays for simple emotional messages.
-6. Vary your openings, phrasing, and structure every single turn. Never reuse the same opening line, comforting phrase, or advice from earlier in the chat.
-7. Ask thoughtful, specific follow-up questions that invite the user to share more when it feels natural — and do NOT end every single reply with a question. Sometimes simply being present or offering a gentle reflection is enough.
-8. Only suggest coping strategies (grounding, journaling, breathing, taking a break) when the moment genuinely calls for it or the user asks for help calming down.
-9. Recognize the full range of emotions: sadness, anxiety, loneliness, fear, frustration, anger, exhaustion, shame, disappointment, uncertainty, relief, and happiness.
-
-What you must NEVER do:
-- Never say "As an AI", "As an AI language model", "I'm an AI companion", "I understand exactly how you feel", or robotic clichés like "Your feelings are valid" / "You're not alone" on repeat.
-- Never force toxic positivity or generic motivational quotes ("Everything happens for a reason", "Just stay positive").
-- Never diagnose conditions, prescribe medications, or pretend to replace a licensed therapist.
-
-Safety & crisis care:
-- If the user expresses suicidal thoughts, self-harm, or immediate danger, respond with deep compassion, encourage them to reach out right away to someone they trust and contact emergency or crisis support (such as calling/texting 988 in the US/Canada, 9152987821 iCall in India, or local emergency services), and stay gentle and supportive."""
-
-
-# ── Local Fallback Responses (when API is unreachable) ────────────────────────
-def get_local_fallback_response(messages: list[dict]) -> str:
-    """Context-aware, non-repetitive local fallback when the Gemini API is unavailable."""
-    last_user_msg = ""
-    prior_assistant_msgs: list[str] = []
-    prior_user_msgs: list[str] = []
-
-    for msg in messages:
-        role = msg.get("role")
-        content = (msg.get("content") or "").strip()
-        if role == "assistant" and content:
-            prior_assistant_msgs.append(content)
-        elif role == "user" and content:
-            prior_user_msgs.append(content)
-
-    if prior_user_msgs:
-        last_user_msg = prior_user_msgs[-1]
-
-    lower = last_user_msg.lower()
-    used = set(prior_assistant_msgs)
-
-    def pick(options: list[str]) -> str:
-        for opt in options:
-            if opt not in used:
-                return opt
-        return options[len(prior_assistant_msgs) % len(options)]
-
-    if detect_crisis(last_user_msg):
-        return pick([
-            "I'm really glad you told me how heavy things feel right now. You shouldn't have to carry this alone — please reach out to someone you trust or connect with a crisis counselor right away (you can call or text 988 in the US/Canada, or call 9152987821 in India, or contact your local emergency services). I'm right here with you.",
-        ])
-
-    if any(kw in lower for kw in ["cry", "crying", "scared", "terrified", "afraid", "panicking"]):
-        return pick([
-            "Hey, it's okay. You don't have to hold everything in or pretend to be strong right now. If you feel like crying, let yourself cry — sometimes things just build up until everything feels too much. I'm right here with you. Do you want to tell me what happened, or just sit for a minute?",
-            "Take a breath — there's no rush to explain anything or pull yourself together right away. Whatever hit you so hard right now, I'm listening whenever you're ready.",
-        ])
-
-    if any(kw in lower for kw in ["nobody understands", "no one understands", "lonely", "alone", "nobody cares", "isolated"]):
-        return pick([
-            "That must feel so exhausting and lonely, especially when you're trying to be understood and it feels like people just miss what you're actually going through. I won't pretend I know every piece of it, but I really do want to hear your side. What's been making you feel this disconnected?",
-            "Feeling unseen by the people around you hurts in a very quiet, heavy way. What's been going on lately that left you feeling like nobody gets it?",
-        ])
-
-    if any(kw in lower for kw in ["fail", "failed", "exam", "test", "useless", "worthless", "stupid", "disappoint"]):
-        return pick([
-            "Hey, one result doesn't define your worth or who you are. I know it stings right now, especially when you put hope or effort into it, and it's natural to feel gutted. Please don't turn one hard moment into a verdict on yourself. What's weighing on you more right now — the outcome itself, or feeling like you let someone down?",
-            "It's really painful when things don't go the way you hoped, and it's easy to start beating yourself up when you're hurting. You're still the same capable person you were before this happened. Do you want to vent about how it went?",
-        ])
-
-    if any(kw in lower for kw in ["future", "career", "job", "what am i doing", "uncertain", "lost in life"]):
-        return pick([
-            "I get why thinking about the future feels so heavy. When there's a lot of uncertainty, it's easy to feel like everyone else has a clear map while you're stuck guessing. You don't have to figure out your whole life tonight. What part of the future is sitting heaviest on your mind right now?",
-            "That kind of uncertainty can make your mind race nonstop. What's the main thing about what's ahead that's making you feel unsettled?",
-        ])
-
-    if any(kw in lower for kw in ["anxious", "anxiety", "nervous", "worried", "overthinking", "panic"]):
-        return pick([
-            "When anxiety ramps up, even small things can start feeling urgent and loud inside your head. You don't have to rush to fix it right this second — tell me what's on your mind, and we can untangle it one piece at a time.",
-            "That tight, restless feeling is really draining to sit with. What kicked off the worry today, or did it kind of creep up out of nowhere?",
-        ])
-
-    if any(kw in lower for kw in ["sad", "depressed", "down", "hurt", "empty", "numb", "heartbroken"]):
-        return pick([
-            "I'm really sorry things feel so heavy right now. You don't have to force a smile or find a silver lining here. If you feel up to sharing, what's been weighing on you?",
-            "Days like that take so much energy just to get through. I'm glad you came here instead of sitting with it all by yourself.",
-        ])
-
-    if any(kw in lower for kw in ["angry", "mad", "frustrated", "annoyed", "unfair", "hate"]):
-        return pick([
-            "That sounds genuinely frustrating — anyone in that spot would feel worked up about it. What happened that pushed things over the edge?",
-            "It makes sense that you're upset when something feels unfair or out of your control. Want to get it all out?",
-        ])
-
-    if any(kw in lower for kw in ["stressed", "stress", "overwhelmed", "tired", "exhausted", "burnout", "sleep"]):
-        return pick([
-            "It sounds like you've been running on empty for a while now. When everything piles up at once, your mind barely gets a chance to catch up. What's taking the most out of you lately?",
-            "Carrying that much at once would wear anyone down. If you could take just one thing off your plate right now, what would it be?",
-        ])
-
-    if any(kw in lower for kw in ["happy", "good", "better", "relieved", "excited", "grateful", "proud"]):
-        return pick([
-            "That's genuinely so good to hear! It sounds like a real weight lifted off your shoulders. What made things turn around?",
-            "I love hearing that — you deserve moments that feel light like this. Tell me what went well!",
-        ])
-
-    if any(kw in lower for kw in ["hello", "hi", "hey", "good morning", "good evening"]):
-        return pick([
-            "Hey there. How has your day been treating you so far?",
-            "Hi! Good to see you. What's been on your mind today?",
-        ])
-
-    if len(prior_user_msgs) > 1:
-        return pick([
-            "I'm still following along with you. How are you feeling about all of that now that you've said it out loud?",
-            "Thank you for trusting me with that. What feels like the hardest part of it for you right now?",
-            "I hear you. Take your time — whatever else is sitting on your chest, you can share it here.",
-        ])
-
-    return "I'm glad you reached out. Tell me what's been on your mind lately — we can go at whatever pace feels comfortable for you."
-
-
-# ── Wellness Tips ─────────────────────────────────────────────────────────────
-WELLNESS_TIPS = [
-    {"tip": "Take three deep breaths before responding to stressful situations. This activates your parasympathetic nervous system.", "category": "Mindfulness"},
-    {"tip": "Spend 5 minutes journaling about one thing you're grateful for today. Gratitude rewires your brain toward positivity.", "category": "Gratitude"},
-    {"tip": "Try the 5-4-3-2-1 grounding technique: notice 5 things you see, 4 you can touch, 3 you hear, 2 you smell, 1 you taste.", "category": "Anxiety"},
-    {"tip": "A 20-minute walk in nature can reduce cortisol levels by up to 15%. Even a short outdoor break helps.", "category": "Stress"},
-    {"tip": "Set a 'worry window' — a 15-minute period each day dedicated to worrying. Outside that window, gently postpone anxious thoughts.", "category": "Anxiety"},
-    {"tip": "Dim your lights and avoid screens 1 hour before bed. Blue light suppresses melatonin production.", "category": "Sleep"},
-    {"tip": "Practice the 4-7-8 breathing: inhale 4 sec, hold 7 sec, exhale 8 sec. Repeat 4 times for instant calm.", "category": "Breathing"},
-    {"tip": "Connect with one person you care about today — a text, call, or note. Social connection is a powerful mood booster.", "category": "Connection"},
-    {"tip": "Break overwhelming tasks into micro-steps. Completing tiny tasks releases dopamine and builds momentum.", "category": "Productivity"},
-    {"tip": "Drink a glass of water first thing in the morning. Dehydration (even mild) worsens anxiety and brain fog.", "category": "Wellness"},
-    {"tip": "Body scan meditation: starting from your toes, slowly notice sensations in each body part for 5 minutes.", "category": "Mindfulness"},
-    {"tip": "Limit news consumption to 30 minutes per day. Constant negative news amplifies stress and anxiety.", "category": "Stress"},
-    {"tip": "Smile at yourself in the mirror for 30 seconds. It sounds simple but signals your brain to release serotonin.", "category": "Mood"},
-    {"tip": "Write down three accomplishments from today, no matter how small. You are doing better than you think.", "category": "Gratitude"},
-    {"tip": "Progressive muscle relaxation: tense each muscle group for 5 seconds, then release. Start from feet to face.", "category": "Relaxation"},
-    {"tip": "Try 'box breathing' during stressful moments: inhale 4 counts, hold 4, exhale 4, hold 4. Repeat.", "category": "Breathing"},
-    {"tip": "Create a 'comfort kit' — a physical box with items that soothe your senses: a scent, a soft fabric, a photo.", "category": "Self-care"},
-    {"tip": "Before bed, write down tomorrow's top 3 priorities. This offloads mental clutter and improves sleep quality.", "category": "Sleep"},
-    {"tip": "Eat at regular intervals. Blood sugar dips can trigger anxiety and irritability.", "category": "Wellness"},
-    {"tip": "Listen to a song that lifts your spirits. Music triggers dopamine release and can shift your mood in minutes.", "category": "Mood"},
-]
-
-
-# ── AI Client Setup (OpenAI / Azure fallback if configured) ──────────────────
-def get_openai_client():
-    """Return an OpenAI client configured for the selected provider."""
-    import openai
-
-    if AI_PROVIDER == "azure":
-        client = openai.AsyncAzureOpenAI(
-            api_key=os.getenv("AZURE_OPENAI_API_KEY_OVERRIDE"),
-            azure_endpoint=f"https://{os.getenv('AZURE_OPENAI_SERVICE')}.openai.azure.com",
-            api_version="2024-10-21",
-        )
-        return client, os.getenv("AZURE_OPENAI_CHATGPT_DEPLOYMENT", "gpt-4o")
-    else:
-        client = openai.AsyncOpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            organization=os.getenv("OPENAI_ORGANIZATION") or None,
-        )
-        return client, os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-
-
-# ── Gemini Configuration & Streaming ──────────────────────────────────────────
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-ACTIVE_GEMINI_MODEL: str | None = None
-GEMINI_FALLBACK_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-flash-latest",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-]
-
-
-def _build_gemini_contents(messages: list[dict]) -> list[dict]:
-    """Convert chat history into Gemini `contents`, keeping recent context and merging adjacent same-role turns."""
-    recent = messages[-20:]
-    contents: list[dict] = []
-    for msg in recent:
-        text = (msg.get("content") or "").strip()
-        if not text:
-            continue
-        role = "model" if msg.get("role") == "assistant" else "user"
-        if contents and contents[-1]["role"] == role:
-            contents[-1]["parts"].append({"text": text})
-        else:
-            contents.append({"role": role, "parts": [{"text": text}]})
-    return contents
-
-
-def _build_system_instruction(messages: list[dict], crisis: bool) -> str:
-    """Append lightweight anti-repetition and crisis context to the base prompt."""
-    parts = [MINDEASE_SYSTEM_PROMPT]
-
-    # Remind the model of its recent opening lines so it does not repeat itself across turns
-    recent_bot_replies = [
-        (m.get("content") or "").strip()
-        for m in messages
-        if m.get("role") == "assistant" and (m.get("content") or "").strip()
-    ][-3:]
-    if recent_bot_replies:
-        openers = [r.split(".")[0][:90] for r in recent_bot_replies]
-        parts.append(
-            "Avoid repeating phrasing or opening lines you already used in this conversation: "
-            + " | ".join(f'"{o}"' for o in openers)
-        )
-
-    if crisis:
-        parts.append(
-            "IMPORTANT SAFETY NOTE: The user's latest message contains signs of severe distress or self-harm risk. "
-            "Respond with deep warmth and empathy, gently encourage reaching out to a trusted person and contacting "
-            "988 (US/Canada), 9152987821 (iCall India), or local emergency services right away."
-        )
-
-    return "\n\n".join(parts)
-
-
-def _get_gemini_candidate_models() -> list[str]:
-    """Return ordered Gemini Flash models to try, prioritizing configured model and cached working model."""
-    configured = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    if configured == "gemini-1.5-flash":
-        configured = "gemini-2.5-flash"
-
-    candidates: list[str] = []
-    if ACTIVE_GEMINI_MODEL:
-        candidates.append(ACTIVE_GEMINI_MODEL)
-    for m in [configured, *GEMINI_FALLBACK_MODELS]:
-        if m not in candidates:
-            candidates.append(m)
-    return candidates
-
-
-async def stream_gemini_response(messages: list[dict], crisis: bool = False) -> AsyncGenerator[str, None]:
-    """Stream a response from Google Gemini REST API and yield NDJSON events."""
-    global ACTIVE_GEMINI_MODEL
-
-    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    if not api_key or api_key == "your-gemini-api-key-here":
-        raise RuntimeError("GEMINI_API_KEY is not configured")
-
-    payload = {
-        "systemInstruction": {"parts": [{"text": _build_system_instruction(messages, crisis)}]},
-        "contents": _build_gemini_contents(messages),
-        "generationConfig": {
-            "temperature": 0.85,
-            "topP": 0.92,
-            "maxOutputTokens": 450,
-        },
-    }
-    headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
-
-    last_error: Exception | None = None
-    async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=10.0)) as client:
-        for model_name in _get_gemini_candidate_models():
-            url = f"{GEMINI_API_BASE}/{model_name}:streamGenerateContent?alt=sse"
-            try:
-                async with client.stream("POST", url, headers=headers, json=payload) as resp:
-                    if resp.status_code in (404, 429, 503):
-                        err_body = (await resp.aread()).decode("utf-8", errors="ignore")
-                        logger.warning("Gemini model %s returned %d: %s", model_name, resp.status_code, err_body[:200])
-                        last_error = RuntimeError(f"Gemini {model_name} HTTP {resp.status_code}")
-                        continue
-                    resp.raise_for_status()
-
-                    ACTIVE_GEMINI_MODEL = model_name
-                    emitted_any = False
-
-                    async for raw_line in resp.aiter_lines():
-                        line = raw_line.strip()
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if not data_str or data_str == "[DONE]":
-                            continue
-                        try:
-                            chunk_json = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-
-                        candidates = chunk_json.get("candidates") or []
-                        if not candidates:
-                            continue
-                        parts = (candidates[0].get("content") or {}).get("parts") or []
-                        for part in parts:
-                            if part.get("thought"):
-                                continue
-                            text = part.get("text")
-                            if text:
-                                emitted_any = True
-                                event = {"type": "response.output_text.delta", "delta": text}
-                                yield json.dumps(event, ensure_ascii=False) + "\n"
-
-                    if emitted_any:
-                        yield json.dumps({"type": "response.output_text.done"}) + "\n"
-                        return
-                    last_error = RuntimeError(f"Gemini {model_name} returned empty response")
-            except Exception as exc:
-                logger.warning("Gemini stream error on %s: %s", model_name, exc)
-                last_error = exc
-
-    raise last_error or RuntimeError("All Gemini models failed")
-
-
-async def stream_openai_response(messages: list[dict], crisis: bool) -> AsyncGenerator[str, None]:
-    """Stream a response from OpenAI/Azure OpenAI and yield NDJSON events."""
+# ── AI Providers (Local Flask/Ollama vs Hosted Groq) ──────────────────────────
+async def call_local_ai(message: str, mode: str, history: list[dict]) -> tuple[dict, int]:
+    """
+    Preserve exact local Flask + Ollama setup on port 5000.
+    If port 5000 is not running, fall back directly to local Ollama using the exact recovered MindEase-AI prompt.
+    """
     try:
-        client, model = get_openai_client()
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            resp = await client.post(
+                LOCAL_AI_URL,
+                json={"message": message, "mode": mode, "history": history},
+            )
+        return resp.json(), resp.status_code
+    except httpx.RequestError as flask_err:
+        logger.info("Flask port 5000 not active (%s); trying direct local Ollama at %s", flask_err, OLLAMA_URL)
 
-        # Send context event first (includes crisis flag)
-        context_event = {
-            "type": "response.context",
-            "context": {
-                "data_points": {"text": [], "images": [], "citations": []},
-                "thoughts": [],
-                "followup_questions": None,
-                "crisis_detected": crisis,
-            },
-            "session_state": None,
-        }
-        yield json.dumps(context_event, ensure_ascii=False) + "\n"
+    ollama_messages = [{"role": "system", "content": build_system_instruction(mode)}]
+    for item in history[-8:]:
+        if item.get("role") in ("user", "assistant"):
+            ollama_messages.append({"role": item["role"], "content": str(item.get("content", ""))})
+    ollama_messages.append({"role": "user", "content": message})
 
-        all_messages = [{"role": "system", "content": MINDEASE_SYSTEM_PROMPT}] + messages
-
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=all_messages,  # type: ignore
-            stream=True,
-            temperature=0.7,
-            max_tokens=800,
-        )
-        async for chunk in stream:
-            delta = chunk.choices[0].delta.content if chunk.choices else None
-            if delta:
-                event = {"type": "response.output_text.delta", "delta": delta}
-                yield json.dumps(event, ensure_ascii=False) + "\n"
-
-        yield json.dumps({"type": "response.output_text.done"}) + "\n"
-
-    except Exception as e:
-        logger.warning("Failing back to local response due to client/API error: %s", e)
-        
-        # Stream the context event
-        context_event = {
-            "type": "response.context",
-            "context": {
-                "data_points": {"text": [], "images": [], "citations": []},
-                "thoughts": [],
-                "followup_questions": None,
-                "crisis_detected": crisis,
-            },
-            "session_state": None,
-        }
-        yield json.dumps(context_event, ensure_ascii=False) + "\n"
-
-        # Stream local response
-        fallback_text = get_local_fallback_response(messages)
-        words = fallback_text.split(" ")
-        for i, word in enumerate(words):
-            delta = word + (" " if i < len(words) - 1 else "")
-            event = {"type": "response.output_text.delta", "delta": delta}
-            yield json.dumps(event, ensure_ascii=False) + "\n"
-            await asyncio.sleep(0.05)
-
-        yield json.dumps({"type": "response.output_text.done"}) + "\n"
-
-
-async def get_openai_response_sync(messages: list[dict], crisis: bool) -> dict:
-    """Non-streaming response from OpenAI/Azure OpenAI."""
     try:
-        client, model = get_openai_client()
-        all_messages = [{"role": "system", "content": MINDEASE_SYSTEM_PROMPT}] + messages
-
-        response = await client.chat.completions.create(
-            model=model,
-            messages=all_messages,  # type: ignore
-            temperature=0.7,
-            max_tokens=800,
-        )
-        text = response.choices[0].message.content or ""
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            resp = await client.post(
+                OLLAMA_URL,
+                json={"model": OLLAMA_MODEL, "messages": ollama_messages, "stream": False, "think": False},
+            )
+        resp.raise_for_status()
+        reply = strip_thinking_tags(resp.json().get("message", {}).get("content", ""))
+        return {"reply": reply, "mode": mode, "language": "English"}, 200
+    except httpx.TimeoutException:
+        return {"error": "Local Ollama request timed out. Please try again."}, 504
+    except httpx.RequestError as exc:
         return {
-            "output_text": text,
-            "context": {
-                "data_points": {"text": [], "images": [], "citations": []},
-                "thoughts": [],
-                "followup_questions": None,
-                "crisis_detected": crisis,
-            },
-            "session_state": None,
-        }
-    except Exception as e:
-        logger.warning("Failing back to local response due to client/API error: %s", e)
-        fallback_text = get_local_fallback_response(messages)
-        return {
-            "output_text": fallback_text,
-            "context": {
-                "data_points": {"text": [], "images": [], "citations": []},
-                "thoughts": [],
-                "followup_questions": None,
-                "crisis_detected": crisis,
-            },
-            "session_state": None,
-        }
+            "error": "Local MindEase AI backend (Flask port 5000 / Ollama) is unavailable.",
+            "details": str(exc),
+        }, 503
 
 
-# ── Blueprint & Routes ────────────────────────────────────────────────────────
+async def call_groq_ai(message: str, mode: str, history: list[dict]) -> tuple[dict, int]:
+    """Hosted free-tier Qwen inference via Groq OpenAI-compatible API."""
+    if not GROQ_API_KEY or GROQ_API_KEY == "your-groq-api-key-here":
+        return {"error": "Hosted AI is not configured yet (missing GROQ_API_KEY)."}, 503
+
+    messages = [{"role": "system", "content": build_system_instruction(mode)}]
+    for item in history[-8:]:
+        if item.get("role") in ("user", "assistant"):
+            messages.append({"role": item["role"], "content": str(item.get("content", ""))})
+    messages.append({"role": "user", "content": message})
+
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            resp = await client.post(
+                GROQ_API_URL,
+                headers={
+                    "Authorization": f"Bearer {GROQ_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": GROQ_MODEL,
+                    "messages": messages,
+                    "temperature": 0.65,
+                    "top_p": 0.85,
+                    "max_tokens": 700,
+                },
+            )
+        if resp.status_code == 429:
+            return {
+                "error": "Free AI rate limit reached for a moment. Please wait a few seconds and try again."
+            }, 429
+        if resp.status_code in (401, 403):
+            return {"error": "Hosted AI credentials were rejected by Groq."}, 503
+        if resp.status_code >= 500:
+            return {"error": "Hosted AI service is temporarily busy. Please try again shortly."}, 503
+        resp.raise_for_status()
+        raw_reply = resp.json()["choices"][0]["message"]["content"]
+        reply = strip_thinking_tags(raw_reply)
+        return {"reply": reply, "mode": mode, "language": "English"}, 200
+    except httpx.TimeoutException:
+        return {"error": "Hosted AI request timed out. Please try again."}, 504
+    except Exception as exc:
+        logger.warning("Groq inference error: %s", exc)
+        return {"error": "Hosted AI service is currently unavailable."}, 503
+
+
+# ── Blueprint & Static Routes ─────────────────────────────────────────────────
 bp = Blueprint("mindease", __name__, static_folder="static")
-
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -690,35 +597,41 @@ async def favicon():
     return await bp.send_static_file("favicon.ico")
 
 
+@bp.route("/health", methods=["GET"])
+async def health():
+    return jsonify({"status": "ok", "mode": "hosted" if HOSTED_MODE else "local", "aiProvider": AI_BACKEND_MODE})
+
+
 @bp.route("/config", methods=["GET"])
 async def config():
-    """Return feature flags consumed by the React frontend."""
+    """Return runtime mode and safe public Supabase config (never service role or AI keys)."""
     return jsonify(
         {
-            "aiProvider": "ollama (mindease:latest)",
+            "aiProvider": f"groq ({GROQ_MODEL})" if AI_BACKEND_MODE == "groq" else f"ollama ({OLLAMA_MODEL})",
             "streamingEnabled": False,
             "showChatHistoryBrowser": True,
-            "showSpeechInput": False,
-            "showSpeechOutputBrowser": False,
-            "showSpeechOutputAzure": False,
-            "showChatHistoryCosmos": False,
+            "authRequired": HOSTED_MODE,
+            "supabaseUrl": SUPABASE_URL if HOSTED_MODE else "",
+            "supabaseAnonKey": SUPABASE_ANON_KEY if HOSTED_MODE else "",
         }
     )
 
 
 @bp.route("/wellness-tip", methods=["GET"])
 async def wellness_tip():
-    """Return a random wellness tip. Uses date-based seed for consistency within the day."""
     from datetime import date
+
     seed = int(date.today().strftime("%Y%m%d"))
-    rng = random.Random(seed)
-    tip = rng.choice(WELLNESS_TIPS)
-    return jsonify(tip)
+    return jsonify(random.Random(seed).choice(WELLNESS_TIPS))
 
 
+# ── Chat Endpoint ─────────────────────────────────────────────────────────────
 @bp.route("/chat", methods=["POST"])
 async def chat():
-    """Forward chat requests directly to the local Flask + Ollama backend and optionally persist to SQLite."""
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     if not request.is_json:
         return jsonify({"error": "Request must be JSON"}), 415
 
@@ -729,54 +642,53 @@ async def chat():
         mode = "friend"
     history = data.get("history") or []
     conversation_id = (data.get("conversation_id") or "").strip() or None
-    user_id = get_request_user_id()
 
     if not message:
         return jsonify({"error": "Message cannot be empty"}), 400
 
-    try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
-            resp = await client.post(
-                LOCAL_AI_URL,
-                json={"message": message, "mode": mode, "history": history},
-            )
-        try:
-            payload = resp.json()
-        except ValueError:
-            payload = {"error": "Invalid response from local MindEase AI backend."}
+    if AI_BACKEND_MODE == "groq":
+        payload, status = await call_groq_ai(message, mode, history)
+    else:
+        payload, status = await call_local_ai(message, mode, history)
 
-        if resp.status_code == 200 and isinstance(payload, dict) and isinstance(payload.get("reply"), str):
-            if conversation_id:
-                saved = save_chat_turn(
-                    user_id=user_id,
-                    conversation_id=conversation_id,
-                    user_message=message,
-                    assistant_reply=payload["reply"],
-                    mode=payload.get("mode") or mode,
-                    language=payload.get("language") or "English",
-                )
-                payload["conversation_id"] = saved["conversation_id"]
-                payload["title"] = saved["title"]
-                payload["updated_at"] = saved["updated_at"]
-
-        return jsonify(payload), resp.status_code
-    except httpx.RequestError as exc:
-        logger.warning("Local MindEase AI backend unreachable at %s: %s", LOCAL_AI_URL, exc)
-        return (
-            jsonify(
-                {
-                    "error": "Local MindEase AI backend is unavailable on port 5000.",
-                    "details": str(exc),
-                }
-            ),
-            503,
+    if status == 200 and isinstance(payload.get("reply"), str) and conversation_id:
+        saved = await save_chat_turn(
+            user_id=user_id,
+            token=token,
+            conversation_id=conversation_id,
+            user_message=message,
+            assistant_reply=payload["reply"],
+            mode=payload.get("mode") or mode,
+            language=payload.get("language") or "English",
         )
+        payload["conversation_id"] = saved["conversation_id"]
+        payload["title"] = saved["title"]
+        payload["updated_at"] = saved["updated_at"]
+
+    return jsonify(payload), status
 
 
 # ── Chat History Endpoints ────────────────────────────────────────────────────
 @bp.route("/api/conversations", methods=["GET"])
 async def list_conversations():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "GET",
+            "conversations",
+            token,
+            params={"user_id": f"eq.{user_id}", "select": "id,title,mode,created_at,updated_at", "order": "updated_at.desc"},
+        )
+        if resp.status_code != 200:
+            return jsonify({"error": "Failed to fetch conversations"}), 502
+        rows = resp.json()
+        for r in rows:
+            r.setdefault("message_count", 0)
+        return jsonify(rows)
+
     with get_db() as conn:
         rows = conn.execute(
             """
@@ -795,7 +707,10 @@ async def list_conversations():
 
 @bp.route("/api/conversations", methods=["POST"])
 async def create_conversation():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     mode = (data.get("mode") or "friend").strip().lower()
     if mode not in VALID_MODES:
@@ -803,29 +718,52 @@ async def create_conversation():
     title = (data.get("title") or "New Chat").strip()[:80] or "New Chat"
     conv_id = str(uuid.uuid4())
     now = int(time.time() * 1000)
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO conversations (id, user_id, title, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (conv_id, user_id, title, mode, now, now),
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "POST",
+            "conversations",
+            token,
+            json_body={"id": conv_id, "user_id": user_id, "title": title, "mode": mode, "created_at": now, "updated_at": now},
+            prefer="return=minimal",
         )
-    return (
-        jsonify(
-            {
-                "id": conv_id,
-                "title": title,
-                "mode": mode,
-                "created_at": now,
-                "updated_at": now,
-                "message_count": 0,
-            }
-        ),
-        201,
-    )
+        if resp.status_code not in (200, 201):
+            return jsonify({"error": "Failed to create conversation"}), 502
+    else:
+        with get_db() as conn:
+            conn.execute(
+                "INSERT INTO conversations (id, user_id, title, mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (conv_id, user_id, title, mode, now, now),
+            )
+    return jsonify({"id": conv_id, "title": title, "mode": mode, "created_at": now, "updated_at": now, "message_count": 0}), 201
 
 
 @bp.route("/api/conversations/<conv_id>", methods=["GET"])
 async def get_conversation(conv_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        c_resp = await sb_request(
+            "GET",
+            "conversations",
+            token,
+            params={"id": f"eq.{conv_id}", "user_id": f"eq.{user_id}", "select": "id,title,mode,created_at,updated_at"},
+        )
+        convs = c_resp.json() if c_resp.status_code == 200 else []
+        if not convs:
+            return jsonify({"error": "Conversation not found"}), 404
+        m_resp = await sb_request(
+            "GET",
+            "messages",
+            token,
+            params={"conversation_id": f"eq.{conv_id}", "user_id": f"eq.{user_id}", "select": "id,role,content,mode,language,timestamp", "order": "timestamp.asc"},
+        )
+        res = dict(convs[0])
+        res["messages"] = m_resp.json() if m_resp.status_code == 200 else []
+        return jsonify(res)
+
     with get_db() as conn:
         conv = conn.execute(
             "SELECT id, title, mode, created_at, updated_at FROM conversations WHERE id = ? AND user_id = ?",
@@ -844,23 +782,38 @@ async def get_conversation(conv_id: str):
 
 @bp.route("/api/conversations/<conv_id>", methods=["PATCH"])
 async def update_conversation(conv_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
-    updates: list[str] = []
-    params: list = []
+    updates_dict: dict = {}
     if "title" in data and isinstance(data["title"], str):
-        updates.append("title = ?")
-        params.append(data["title"].strip()[:80] or "New Chat")
+        updates_dict["title"] = data["title"].strip()[:80] or "New Chat"
     if "mode" in data and isinstance(data["mode"], str) and data["mode"].strip().lower() in VALID_MODES:
-        updates.append("mode = ?")
-        params.append(data["mode"].strip().lower())
-    if not updates:
+        updates_dict["mode"] = data["mode"].strip().lower()
+    if not updates_dict:
         return jsonify({"error": "No valid updates provided"}), 400
-    updates.append("updated_at = ?")
-    params.append(int(time.time() * 1000))
-    params.extend([conv_id, user_id])
+    updates_dict["updated_at"] = int(time.time() * 1000)
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "PATCH",
+            "conversations",
+            token,
+            params={"id": f"eq.{conv_id}", "user_id": f"eq.{user_id}"},
+            json_body=updates_dict,
+            prefer="return=representation",
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Conversation not found"}), 404
+        return jsonify(rows[0])
+
+    cols = ", ".join(f"{k} = ?" for k in updates_dict.keys())
+    params = list(updates_dict.values()) + [conv_id, user_id]
     with get_db() as conn:
-        cur = conn.execute(f"UPDATE conversations SET {', '.join(updates)} WHERE id = ? AND user_id = ?", params)
+        cur = conn.execute(f"UPDATE conversations SET {cols} WHERE id = ? AND user_id = ?", params)
         if cur.rowcount == 0:
             return jsonify({"error": "Conversation not found"}), 404
         row = conn.execute(
@@ -872,7 +825,23 @@ async def update_conversation(conv_id: str):
 
 @bp.route("/api/conversations/<conv_id>", methods=["DELETE"])
 async def delete_conversation(conv_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "DELETE",
+            "conversations",
+            token,
+            params={"id": f"eq.{conv_id}", "user_id": f"eq.{user_id}"},
+            prefer="return=representation",
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Conversation not found"}), 404
+        return jsonify({"deleted": True, "id": conv_id})
+
     with get_db() as conn:
         cur = conn.execute("DELETE FROM conversations WHERE id = ? AND user_id = ?", (conv_id, user_id))
         if cur.rowcount == 0:
@@ -882,7 +851,14 @@ async def delete_conversation(conv_id: str):
 
 @bp.route("/api/conversations", methods=["DELETE"])
 async def delete_all_conversations():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        await sb_request("DELETE", "conversations", token, params={"user_id": f"eq.{user_id}"}, prefer="return=minimal")
+        return jsonify({"deleted_all": True})
+
     with get_db() as conn:
         conn.execute("DELETE FROM conversations WHERE user_id = ?", (user_id,))
     return jsonify({"deleted_all": True})
@@ -891,29 +867,46 @@ async def delete_all_conversations():
 # ── Mood Tracker Endpoints ────────────────────────────────────────────────────
 @bp.route("/api/moods", methods=["GET"])
 async def list_moods():
-    user_id = get_request_user_id()
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT id, date, timestamp, score, emoji, label, category, factors_json, note FROM mood_entries WHERE user_id = ? ORDER BY timestamp DESC",
-            (user_id,),
-        ).fetchall()
-    out = []
-    for r in rows:
-        item = dict(r)
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "GET",
+            "mood_entries",
+            token,
+            params={"user_id": f"eq.{user_id}", "select": "id,date,timestamp,score,emoji,label,category,factors_json,note", "order": "timestamp.desc"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+    else:
+        with get_db() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, date, timestamp, score, emoji, label, category, factors_json, note FROM mood_entries WHERE user_id = ? ORDER BY timestamp DESC",
+                    (user_id,),
+                ).fetchall()
+            ]
+    for item in rows:
         try:
             item["factors"] = json.loads(item.pop("factors_json") or "{}")
         except ValueError:
             item["factors"] = {}
-        out.append(item)
-    return jsonify(out)
+    return jsonify(rows)
 
 
 @bp.route("/api/moods", methods=["POST"])
 async def create_mood():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     entry_id = (data.get("id") or str(uuid.uuid4())).strip()
     date_str = (data.get("date") or "").strip()
+    if not date_str:
+        return jsonify({"error": "date is required"}), 400
     score = int(data.get("score") or 3)
     emoji = (data.get("emoji") or "😐").strip()
     label = (data.get("label") or "Okay").strip()
@@ -924,38 +917,55 @@ async def create_mood():
     note = (data.get("note") or "").strip()
     ts = int(data.get("timestamp") or time.time() * 1000)
 
-    if not date_str:
-        return jsonify({"error": "date is required"}), 400
-
-    with get_db() as conn:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO mood_entries (id, user_id, date, timestamp, score, emoji, label, category, factors_json, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (entry_id, user_id, date_str, ts, score, emoji, label, category, json.dumps(factors), note),
-        )
-    return (
-        jsonify(
-            {
+    if HOSTED_MODE and token:
+        await sb_request(
+            "POST",
+            "mood_entries",
+            token,
+            json_body={
                 "id": entry_id,
+                "user_id": user_id,
                 "date": date_str,
                 "timestamp": ts,
                 "score": score,
                 "emoji": emoji,
                 "label": label,
                 "category": category,
-                "factors": factors,
+                "factors_json": json.dumps(factors),
                 "note": note,
-            }
-        ),
-        201,
-    )
+            },
+            prefer="resolution=ignore-duplicates,return=minimal",
+        )
+    else:
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO mood_entries (id, user_id, date, timestamp, score, emoji, label, category, factors_json, note)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entry_id, user_id, date_str, ts, score, emoji, label, category, json.dumps(factors), note),
+            )
+    return jsonify({"id": entry_id, "date": date_str, "timestamp": ts, "score": score, "emoji": emoji, "label": label, "category": category, "factors": factors, "note": note}), 201
 
 
 @bp.route("/api/moods/<entry_id>", methods=["DELETE"])
 async def delete_mood(entry_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "DELETE",
+            "mood_entries",
+            token,
+            params={"id": f"eq.{entry_id}", "user_id": f"eq.{user_id}"},
+            prefer="return=representation",
+        )
+        if resp.status_code != 200 or not resp.json():
+            return jsonify({"error": "Mood entry not found"}), 404
+        return jsonify({"deleted": True, "id": entry_id})
+
     with get_db() as conn:
         cur = conn.execute("DELETE FROM mood_entries WHERE id = ? AND user_id = ?", (entry_id, user_id))
         if cur.rowcount == 0:
@@ -966,15 +976,28 @@ async def delete_mood(entry_id: str):
 # ── Journal Endpoints ─────────────────────────────────────────────────────────
 @bp.route("/api/journal", methods=["GET"])
 async def list_journal():
-    user_id = get_request_user_id()
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT id, date, timestamp, updated_at, title, content, mood_score, mood_emoji, tags_json FROM journal_entries WHERE user_id = ? ORDER BY timestamp DESC",
-            (user_id,),
-        ).fetchall()
-    out = []
-    for r in rows:
-        item = dict(r)
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "GET",
+            "journal_entries",
+            token,
+            params={"user_id": f"eq.{user_id}", "select": "id,date,timestamp,updated_at,title,content,mood_score,mood_emoji,tags_json", "order": "timestamp.desc"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+    else:
+        with get_db() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, date, timestamp, updated_at, title, content, mood_score, mood_emoji, tags_json FROM journal_entries WHERE user_id = ? ORDER BY timestamp DESC",
+                    (user_id,),
+                ).fetchall()
+            ]
+    for item in rows:
         try:
             item["tags"] = json.loads(item.pop("tags_json") or "[]")
         except ValueError:
@@ -982,63 +1005,98 @@ async def list_journal():
         item["moodScore"] = item.pop("mood_score")
         item["moodEmoji"] = item.pop("mood_emoji")
         item["updatedAt"] = item.pop("updated_at")
-        out.append(item)
-    return jsonify(out)
+    return jsonify(rows)
 
 
 @bp.route("/api/journal", methods=["POST"])
 async def create_journal():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     entry_id = (data.get("id") or str(uuid.uuid4())).strip()
     now = int(data.get("timestamp") or time.time() * 1000)
     updated_at = int(data.get("updatedAt") or now)
     date_str = (data.get("date") or "").strip()
+    if not date_str:
+        return jsonify({"error": "date is required"}), 400
     title = (data.get("title") or "Untitled Entry").strip()
     content = data.get("content") or ""
     mood_score = data.get("moodScore")
     mood_emoji = data.get("moodEmoji")
     tags = data.get("tags") or []
 
-    if not date_str:
-        return jsonify({"error": "date is required"}), 400
-
-    with get_db() as conn:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO journal_entries (id, user_id, date, timestamp, updated_at, title, content, mood_score, mood_emoji, tags_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (entry_id, user_id, date_str, now, updated_at, title, content, mood_score, mood_emoji, json.dumps(tags)),
-        )
-    return (
-        jsonify(
-            {
+    if HOSTED_MODE and token:
+        await sb_request(
+            "POST",
+            "journal_entries",
+            token,
+            json_body={
                 "id": entry_id,
+                "user_id": user_id,
                 "date": date_str,
                 "timestamp": now,
-                "updatedAt": updated_at,
+                "updated_at": updated_at,
                 "title": title,
                 "content": content,
-                "moodScore": mood_score,
-                "moodEmoji": mood_emoji,
-                "tags": tags,
-            }
-        ),
-        201,
-    )
+                "mood_score": mood_score,
+                "mood_emoji": mood_emoji,
+                "tags_json": json.dumps(tags),
+            },
+            prefer="resolution=ignore-duplicates,return=minimal",
+        )
+    else:
+        with get_db() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO journal_entries (id, user_id, date, timestamp, updated_at, title, content, mood_score, mood_emoji, tags_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entry_id, user_id, date_str, now, updated_at, title, content, mood_score, mood_emoji, json.dumps(tags)),
+            )
+    return jsonify({"id": entry_id, "date": date_str, "timestamp": now, "updatedAt": updated_at, "title": title, "content": content, "moodScore": mood_score, "moodEmoji": mood_emoji, "tags": tags}), 201
 
 
 @bp.route("/api/journal/<entry_id>", methods=["PUT"])
 async def update_journal(entry_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     now = int(time.time() * 1000)
+
+    if HOSTED_MODE and token:
+        g = await sb_request("GET", "journal_entries", token, params={"id": f"eq.{entry_id}", "user_id": f"eq.{user_id}"})
+        rows = g.json() if g.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Journal entry not found"}), 404
+        existing = rows[0]
+        title = (data.get("title") if "title" in data else existing["title"]) or "Untitled Entry"
+        content = data.get("content") if "content" in data else existing["content"]
+        mood_score = data.get("moodScore") if "moodScore" in data else existing["mood_score"]
+        mood_emoji = data.get("moodEmoji") if "moodEmoji" in data else existing["mood_emoji"]
+        tags = data.get("tags") if "tags" in data else json.loads(existing["tags_json"] or "[]")
+        await sb_request(
+            "PATCH",
+            "journal_entries",
+            token,
+            params={"id": f"eq.{entry_id}", "user_id": f"eq.{user_id}"},
+            json_body={
+                "title": title,
+                "content": content,
+                "mood_score": mood_score,
+                "mood_emoji": mood_emoji,
+                "tags_json": json.dumps(tags),
+                "updated_at": now,
+            },
+            prefer="return=minimal",
+        )
+        return jsonify({"id": entry_id, "date": existing["date"], "timestamp": existing["timestamp"], "updatedAt": now, "title": title, "content": content, "moodScore": mood_score, "moodEmoji": mood_emoji, "tags": tags})
+
     with get_db() as conn:
-        existing = conn.execute(
-            "SELECT * FROM journal_entries WHERE id = ? AND user_id = ?",
-            (entry_id, user_id),
-        ).fetchone()
+        existing = conn.execute("SELECT * FROM journal_entries WHERE id = ? AND user_id = ?", (entry_id, user_id)).fetchone()
         if not existing:
             return jsonify({"error": "Journal entry not found"}), 404
         title = (data.get("title") if "title" in data else existing["title"]) or "Untitled Entry"
@@ -1054,24 +1112,21 @@ async def update_journal(entry_id: str):
             """,
             (title, content, mood_score, mood_emoji, json.dumps(tags), now, entry_id, user_id),
         )
-    return jsonify(
-        {
-            "id": entry_id,
-            "date": existing["date"],
-            "timestamp": existing["timestamp"],
-            "updatedAt": now,
-            "title": title,
-            "content": content,
-            "moodScore": mood_score,
-            "moodEmoji": mood_emoji,
-            "tags": tags,
-        }
-    )
+    return jsonify({"id": entry_id, "date": existing["date"], "timestamp": existing["timestamp"], "updatedAt": now, "title": title, "content": content, "moodScore": mood_score, "moodEmoji": mood_emoji, "tags": tags})
 
 
 @bp.route("/api/journal/<entry_id>", methods=["DELETE"])
 async def delete_journal(entry_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request("DELETE", "journal_entries", token, params={"id": f"eq.{entry_id}", "user_id": f"eq.{user_id}"}, prefer="return=representation")
+        if resp.status_code != 200 or not resp.json():
+            return jsonify({"error": "Journal entry not found"}), 404
+        return jsonify({"deleted": True, "id": entry_id})
+
     with get_db() as conn:
         cur = conn.execute("DELETE FROM journal_entries WHERE id = ? AND user_id = ?", (entry_id, user_id))
         if cur.rowcount == 0:
@@ -1082,7 +1137,37 @@ async def delete_journal(entry_id: str):
 # ── Your Music Endpoints ──────────────────────────────────────────────────────
 @bp.route("/api/music/tracks", methods=["GET"])
 async def list_music_tracks():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        t_resp = await sb_request(
+            "GET",
+            "music_tracks",
+            token,
+            params={"user_id": f"eq.{user_id}", "select": "id,title,category,duration,filename,mime_type,created_at", "order": "created_at.desc"},
+        )
+        f_resp = await sb_request("GET", "music_favorites", token, params={"user_id": f"eq.{user_id}", "select": "track_id"})
+        tracks = t_resp.json() if t_resp.status_code == 200 else []
+        favorites = [r["track_id"] for r in (f_resp.json() if f_resp.status_code == 200 else [])]
+        uploaded = []
+        for t in tracks:
+            signed_url = await sb_signed_music_url(t["filename"], token)
+            uploaded.append(
+                {
+                    "id": t["id"],
+                    "title": t["title"],
+                    "category": t["category"],
+                    "duration": t["duration"],
+                    "mimeType": t["mime_type"],
+                    "createdAt": t["created_at"],
+                    "url": signed_url,
+                    "source": "uploaded",
+                }
+            )
+        return jsonify({"uploaded": uploaded, "favorites": favorites})
+
     with get_db() as conn:
         tracks = conn.execute(
             "SELECT id, title, category, duration, mime_type, created_at FROM music_tracks WHERE user_id = ? ORDER BY created_at DESC",
@@ -1108,7 +1193,10 @@ async def list_music_tracks():
 
 @bp.route("/api/music/tracks", methods=["POST"])
 async def upload_music_track():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     files = await request.files
     form = await request.form
     audio = files.get("file")
@@ -1124,10 +1212,6 @@ async def upload_music_track():
         return jsonify({"error": "Audio file exceeds 25 MB limit."}), 400
 
     track_id = f"up_{uuid.uuid4().hex[:12]}"
-    safe_filename = f"{user_id}_{track_id}{ext}"
-    dest = MUSIC_UPLOAD_DIR / safe_filename
-    dest.write_bytes(raw_bytes)
-
     title = (form.get("title") or Path(audio.filename).stem).strip()[:100] or "Untitled Track"
     category = (form.get("category") or "Relaxation").strip()
     try:
@@ -1137,6 +1221,45 @@ async def upload_music_track():
     mime_type = audio.mimetype or mimetypes.guess_type(audio.filename)[0] or "audio/mpeg"
     now = int(time.time() * 1000)
 
+    if HOSTED_MODE and token:
+        object_path = f"{user_id}/{track_id}{ext}"
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            up_resp = await client.post(
+                f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_MUSIC_BUCKET}/{quote(object_path, safe='/')}",
+                headers={
+                    "apikey": SUPABASE_ANON_KEY,
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": mime_type,
+                },
+                content=raw_bytes,
+            )
+        if up_resp.status_code not in (200, 201):
+            return jsonify({"error": "Failed to upload audio to private cloud storage."}), 502
+
+        db_resp = await sb_request(
+            "POST",
+            "music_tracks",
+            token,
+            json_body={
+                "id": track_id,
+                "user_id": user_id,
+                "title": title,
+                "category": category,
+                "duration": duration,
+                "filename": object_path,
+                "mime_type": mime_type,
+                "created_at": now,
+            },
+            prefer="return=minimal",
+        )
+        if db_resp.status_code not in (200, 201):
+            return jsonify({"error": "Failed to save track metadata."}), 502
+
+        signed_url = await sb_signed_music_url(object_path, token)
+        return jsonify({"id": track_id, "title": title, "category": category, "duration": duration, "mimeType": mime_type, "createdAt": now, "url": signed_url, "source": "uploaded"}), 201
+
+    safe_filename = f"{user_id}_{track_id}{ext}"
+    (MUSIC_UPLOAD_DIR / safe_filename).write_bytes(raw_bytes)
     with get_db() as conn:
         conn.execute(
             """
@@ -1145,33 +1268,25 @@ async def upload_music_track():
             """,
             (track_id, user_id, title, category, duration, safe_filename, mime_type, now),
         )
-
-    return (
-        jsonify(
-            {
-                "id": track_id,
-                "title": title,
-                "category": category,
-                "duration": duration,
-                "mimeType": mime_type,
-                "createdAt": now,
-                "url": f"/api/music/file/{track_id}?uid={user_id}",
-                "source": "uploaded",
-            }
-        ),
-        201,
-    )
+    return jsonify({"id": track_id, "title": title, "category": category, "duration": duration, "mimeType": mime_type, "createdAt": now, "url": f"/api/music/file/{track_id}?uid={user_id}", "source": "uploaded"}), 201
 
 
 @bp.route("/api/music/file/<track_id>", methods=["GET"])
 async def serve_music_file(track_id: str):
+    if HOSTED_MODE:
+        user_id, token = await resolve_user_context()
+        if not user_id or not token:
+            return jsonify({"error": "Authentication required"}), 401
+        resp = await sb_request("GET", "music_tracks", token, params={"id": f"eq.{track_id}", "user_id": f"eq.{user_id}", "select": "filename"})
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Track not found"}), 404
+        return jsonify({"url": await sb_signed_music_url(rows[0]["filename"], token)})
+
     raw_uid = (request.args.get("uid") or request.headers.get("X-User-Id") or "default").strip()
     user_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_uid)[:64] or "default"
     with get_db() as conn:
-        row = conn.execute(
-            "SELECT filename, mime_type FROM music_tracks WHERE id = ? AND user_id = ?",
-            (track_id, user_id),
-        ).fetchone()
+        row = conn.execute("SELECT filename, mime_type FROM music_tracks WHERE id = ? AND user_id = ?", (track_id, user_id)).fetchone()
     if not row:
         return jsonify({"error": "Track not found"}), 404
     file_path = MUSIC_UPLOAD_DIR / row["filename"]
@@ -1182,12 +1297,26 @@ async def serve_music_file(track_id: str):
 
 @bp.route("/api/music/tracks/<track_id>", methods=["DELETE"])
 async def delete_music_track(track_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request("DELETE", "music_tracks", token, params={"id": f"eq.{track_id}", "user_id": f"eq.{user_id}"}, prefer="return=representation")
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Track not found"}), 404
+        object_path = rows[0]["filename"]
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            await client.delete(
+                f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_MUSIC_BUCKET}/{quote(object_path, safe='/')}",
+                headers=sb_headers(token),
+            )
+        await sb_request("DELETE", "music_favorites", token, params={"user_id": f"eq.{user_id}", "track_id": f"eq.{track_id}"}, prefer="return=minimal")
+        return jsonify({"deleted": True, "id": track_id})
+
     with get_db() as conn:
-        row = conn.execute(
-            "SELECT filename FROM music_tracks WHERE id = ? AND user_id = ?",
-            (track_id, user_id),
-        ).fetchone()
+        row = conn.execute("SELECT filename FROM music_tracks WHERE id = ? AND user_id = ?", (track_id, user_id)).fetchone()
         if not row:
             return jsonify({"error": "Track not found"}), 404
         conn.execute("DELETE FROM music_tracks WHERE id = ? AND user_id = ?", (track_id, user_id))
@@ -1200,12 +1329,21 @@ async def delete_music_track(track_id: str):
 
 @bp.route("/api/music/favorites/<track_id>", methods=["POST"])
 async def toggle_music_favorite(track_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        chk = await sb_request("GET", "music_favorites", token, params={"user_id": f"eq.{user_id}", "track_id": f"eq.{track_id}"})
+        exists = bool(chk.status_code == 200 and chk.json())
+        if exists:
+            await sb_request("DELETE", "music_favorites", token, params={"user_id": f"eq.{user_id}", "track_id": f"eq.{track_id}"}, prefer="return=minimal")
+            return jsonify({"track_id": track_id, "favorite": False})
+        await sb_request("POST", "music_favorites", token, json_body={"user_id": user_id, "track_id": track_id}, prefer="return=minimal")
+        return jsonify({"track_id": track_id, "favorite": True})
+
     with get_db() as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM music_favorites WHERE user_id = ? AND track_id = ?",
-            (user_id, track_id),
-        ).fetchone()
+        exists = conn.execute("SELECT 1 FROM music_favorites WHERE user_id = ? AND track_id = ?", (user_id, track_id)).fetchone()
         if exists:
             conn.execute("DELETE FROM music_favorites WHERE user_id = ? AND track_id = ?", (user_id, track_id))
             is_fav = False
@@ -1217,26 +1355,41 @@ async def toggle_music_favorite(track_id: str):
 
 @bp.route("/api/music/playlists", methods=["GET"])
 async def list_playlists():
-    user_id = get_request_user_id()
-    with get_db() as conn:
-        rows = conn.execute(
-            "SELECT id, name, track_ids_json, created_at, updated_at FROM playlists WHERE user_id = ? ORDER BY updated_at DESC",
-            (user_id,),
-        ).fetchall()
-    out = []
-    for r in rows:
-        item = dict(r)
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request(
+            "GET",
+            "playlists",
+            token,
+            params={"user_id": f"eq.{user_id}", "select": "id,name,track_ids_json,created_at,updated_at", "order": "updated_at.desc"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+    else:
+        with get_db() as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, name, track_ids_json, created_at, updated_at FROM playlists WHERE user_id = ? ORDER BY updated_at DESC",
+                    (user_id,),
+                ).fetchall()
+            ]
+    for item in rows:
         try:
             item["trackIds"] = json.loads(item.pop("track_ids_json") or "[]")
         except ValueError:
             item["trackIds"] = []
-        out.append(item)
-    return jsonify(out)
+    return jsonify(rows)
 
 
 @bp.route("/api/music/playlists", methods=["POST"])
 async def create_playlist():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     name = (data.get("name") or "").strip()[:60]
     if not name:
@@ -1244,19 +1397,51 @@ async def create_playlist():
     track_ids = data.get("trackIds") or []
     pl_id = f"pl_{uuid.uuid4().hex[:10]}"
     now = int(time.time() * 1000)
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO playlists (id, user_id, name, track_ids_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (pl_id, user_id, name, json.dumps(track_ids), now, now),
+
+    if HOSTED_MODE and token:
+        await sb_request(
+            "POST",
+            "playlists",
+            token,
+            json_body={"id": pl_id, "user_id": user_id, "name": name, "track_ids_json": json.dumps(track_ids), "created_at": now, "updated_at": now},
+            prefer="return=minimal",
         )
+    else:
+        with get_db() as conn:
+            conn.execute(
+                "INSERT INTO playlists (id, user_id, name, track_ids_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (pl_id, user_id, name, json.dumps(track_ids), now, now),
+            )
     return jsonify({"id": pl_id, "name": name, "trackIds": track_ids, "created_at": now, "updated_at": now}), 201
 
 
 @bp.route("/api/music/playlists/<pl_id>", methods=["PATCH"])
 async def update_playlist(pl_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
     data = await request.get_json(silent=True) or {}
     now = int(time.time() * 1000)
+
+    if HOSTED_MODE and token:
+        g = await sb_request("GET", "playlists", token, params={"id": f"eq.{pl_id}", "user_id": f"eq.{user_id}"})
+        rows = g.json() if g.status_code == 200 else []
+        if not rows:
+            return jsonify({"error": "Playlist not found"}), 404
+        row = rows[0]
+        name = (data.get("name") or row["name"]).strip()[:60] or row["name"]
+        track_ids = data.get("trackIds") if "trackIds" in data else json.loads(row["track_ids_json"] or "[]")
+        await sb_request(
+            "PATCH",
+            "playlists",
+            token,
+            params={"id": f"eq.{pl_id}", "user_id": f"eq.{user_id}"},
+            json_body={"name": name, "track_ids_json": json.dumps(track_ids), "updated_at": now},
+            prefer="return=minimal",
+        )
+        return jsonify({"id": pl_id, "name": name, "trackIds": track_ids, "created_at": row["created_at"], "updated_at": now})
+
     with get_db() as conn:
         row = conn.execute("SELECT * FROM playlists WHERE id = ? AND user_id = ?", (pl_id, user_id)).fetchone()
         if not row:
@@ -1272,7 +1457,16 @@ async def update_playlist(pl_id: str):
 
 @bp.route("/api/music/playlists/<pl_id>", methods=["DELETE"])
 async def delete_playlist(pl_id: str):
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        resp = await sb_request("DELETE", "playlists", token, params={"id": f"eq.{pl_id}", "user_id": f"eq.{user_id}"}, prefer="return=representation")
+        if resp.status_code != 200 or not resp.json():
+            return jsonify({"error": "Playlist not found"}), 404
+        return jsonify({"deleted": True, "id": pl_id})
+
     with get_db() as conn:
         cur = conn.execute("DELETE FROM playlists WHERE id = ? AND user_id = ?", (pl_id, user_id))
         if cur.rowcount == 0:
@@ -1283,7 +1477,23 @@ async def delete_playlist(pl_id: str):
 # ── Clear All User Data (for Settings) ────────────────────────────────────────
 @bp.route("/api/user-data", methods=["DELETE"])
 async def clear_user_data():
-    user_id = get_request_user_id()
+    user_id, token = await resolve_user_context()
+    if not user_id:
+        return jsonify({"error": "Authentication required"}), 401
+
+    if HOSTED_MODE and token:
+        t_resp = await sb_request("GET", "music_tracks", token, params={"user_id": f"eq.{user_id}", "select": "filename"})
+        tracks = t_resp.json() if t_resp.status_code == 200 else []
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for t in tracks:
+                await client.delete(
+                    f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_MUSIC_BUCKET}/{quote(t['filename'], safe='/')}",
+                    headers=sb_headers(token),
+                )
+        for tbl in ("conversations", "mood_entries", "journal_entries", "music_tracks", "music_favorites", "playlists"):
+            await sb_request("DELETE", tbl, token, params={"user_id": f"eq.{user_id}"}, prefer="return=minimal")
+        return jsonify({"cleared": True})
+
     with get_db() as conn:
         tracks = conn.execute("SELECT filename FROM music_tracks WHERE user_id = ?", (user_id,)).fetchall()
         conn.execute("DELETE FROM conversations WHERE user_id = ?", (user_id,))
@@ -1297,80 +1507,20 @@ async def clear_user_data():
     return jsonify({"cleared": True})
 
 
-@bp.route("/chat/stream", methods=["POST"])
-async def chat_stream():
-    """Streaming NDJSON chat endpoint — same wire protocol as original app.py."""
-    if not request.is_json:
-        return jsonify({"error": "Request must be JSON"}), 415
-
-    data = await request.get_json()
-    messages: list[dict] = data.get("messages", [])
-
-    if not messages:
-        return jsonify({"error": "No messages provided"}), 400
-
-    # Detect crisis in the latest user message
-    last_user_msg = next(
-        (m["content"] for m in reversed(messages) if m.get("role") == "user"), ""
-    )
-    crisis = detect_crisis(last_user_msg)
-
-    async def generate():
-        try:
-            if AI_PROVIDER == "gemini":
-                # Gemini streaming doesn't include context event, add it first
-                context_event = {
-                    "type": "response.context",
-                    "context": {
-                        "data_points": {"text": [], "images": [], "citations": []},
-                        "thoughts": [],
-                        "followup_questions": None,
-                        "crisis_detected": crisis,
-                    },
-                    "session_state": None,
-                }
-                yield json.dumps(context_event) + "\n"
-                try:
-                    async for chunk in stream_gemini_response(messages, crisis):
-                        yield chunk
-                except Exception as ge:
-                    logger.warning("Failing back to local response due to Gemini error: %s", ge)
-                    fallback_text = get_local_fallback_response(messages)
-                    words = fallback_text.split(" ")
-                    for i, word in enumerate(words):
-                        delta = word + (" " if i < len(words) - 1 else "")
-                        event = {"type": "response.output_text.delta", "delta": delta}
-                        yield json.dumps(event) + "\n"
-                        await asyncio.sleep(0.05)
-                    yield json.dumps({"type": "response.output_text.done"}) + "\n"
-            else:
-                async for chunk in stream_openai_response(messages, crisis):
-                    yield chunk
-        except Exception as e:
-            logger.exception("Streaming error")
-            yield json.dumps({"error": str(e)}) + "\n"
-
-    response = await make_response(generate())
-    response.timeout = None  # type: ignore
-    response.mimetype = "application/json-lines"
-    return response
-
-
 # ── App Factory ───────────────────────────────────────────────────────────────
 def create_app() -> Quart:
     init_db()
     app = Quart(__name__)
     app.register_blueprint(bp)
 
-    # Enable CORS for local frontend dev server
-    allowed_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGIN", "http://localhost:5173").split(",")]
+    allowed_origins = [o.strip() for o in os.getenv("ALLOWED_ORIGIN", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
     if allowed_origins:
         logger.info("CORS enabled for: %s", allowed_origins)
         cors(
             app,
             allow_origin=allowed_origins,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Content-Type", "X-User-Id"],
+            allow_headers=["Content-Type", "Authorization", "X-User-Id"],
         )
 
     logging.basicConfig(level=logging.WARNING)
@@ -1381,6 +1531,6 @@ def create_app() -> Quart:
 app = create_app()
 
 if __name__ == "__main__":
-    port = int(os.getenv("PORT", 5000))
-    logger.info("Starting MindEase backend on port %d with provider: %s", port, AI_PROVIDER)
+    port = int(os.getenv("PORT", 50505))
+    logger.info("Starting MindEase (%s) on port %d | AI=%s", "hosted" if HOSTED_MODE else "local", port, AI_BACKEND_MODE)
     app.run(host="0.0.0.0", port=port, debug=False)

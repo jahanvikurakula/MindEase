@@ -6,6 +6,7 @@ import React, { useState } from "react";
 import { NavLink } from "react-router-dom";
 import { useTheme } from "../../context/ThemeContext";
 import { useAppData } from "../../context/AppDataContext";
+import { useAuth } from "../../context/AuthContext";
 import styles from "./Sidebar.module.css";
 
 const NAV_ITEMS = [
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
 export const Sidebar: React.FC = () => {
     const { toggleTheme, isDark } = useTheme();
     const { profile } = useAppData();
+    const { authRequired, user, signOut } = useAuth();
     const [mobileOpen, setMobileOpen] = useState(false);
 
     const closeDrawer = () => setMobileOpen(false);
@@ -116,6 +118,24 @@ export const Sidebar: React.FC = () => {
 
                 {/* Bottom controls */}
                 <div className={styles.sidebarBottom}>
+                    {authRequired && user && (
+                        <div className={styles.accountRow}>
+                            <span className={styles.accountEmail} title={user.email}>
+                                {user.email}
+                            </span>
+                            <button
+                                type="button"
+                                className={styles.signOutBtn}
+                                onClick={() => {
+                                    closeDrawer();
+                                    signOut();
+                                }}
+                                id="sign-out-btn"
+                            >
+                                Sign Out
+                            </button>
+                        </div>
+                    )}
                     <button
                         className={styles.themeToggle}
                         onClick={toggleTheme}

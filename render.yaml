@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: mindease-backend
+    runtime: python
+    plan: free
+    rootDir: app/backend
+    buildCommand: pip install -r requirements-prod.txt
+    startCommand: hypercorn mindease_app:app --bind 0.0.0.0:$PORT
+    healthCheckPath: /health
+    envVars:
+      - key: AI_BACKEND_MODE
+        value: groq
+      - key: GROQ_MODEL
+        value: qwen/qwen3-32b
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: ALLOWED_ORIGIN
+        sync: false
+      - key: APP_LOG_LEVEL
+        value: INFO

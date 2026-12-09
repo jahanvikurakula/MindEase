@@ -192,6 +192,42 @@
     border-top: 1px solid var(--border-light);
 }
 
+.accountRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.45rem 0.65rem;
+    margin-bottom: 0.5rem;
+    border-radius: var(--radius-md);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-light);
+}
+
+.accountEmail {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.signOutBtn {
+    background: transparent;
+    border: none;
+    color: var(--me-blue);
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    font-family: var(--font-sans);
+}
+
+.signOutBtn:hover {
+    text-decoration: underline;
+}
+
 .themeToggle {
     display: flex;
     align-items: center;
