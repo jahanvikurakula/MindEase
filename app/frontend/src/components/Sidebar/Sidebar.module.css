@@ -1,0 +1,303 @@
+/* ── Sidebar – Desktop & Mobile Drawer ─────────────────────── */
+.sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: var(--sidebar-width);
+    height: 100vh;
+    background: var(--bg-sidebar);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    border-right: 1px solid var(--border-light);
+    display: flex;
+    flex-direction: column;
+    z-index: 100;
+    transition: transform 0.3s ease, background 0.3s ease;
+    overflow: hidden;
+}
+
+/* ── Logo ────────────────────────────────────────────────────── */
+.logo {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 1.5rem 1.25rem 1rem;
+    border-bottom: 1px solid var(--border-light);
+}
+
+.logoIcon {
+    width: 40px;
+    height: 40px;
+    background: var(--grad-teal);
+    border-radius: var(--radius-md);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.3rem;
+    box-shadow: 0 4px 12px rgba(110, 198, 198, 0.35);
+    flex-shrink: 0;
+    animation: pulse 4s ease-in-out infinite;
+}
+
+.logoText {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+}
+
+.logoName {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.1rem;
+    color: var(--text-primary);
+    line-height: 1.1;
+    background: var(--grad-teal);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+
+.logoTagline {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+.drawerCloseBtn {
+    display: none;
+    background: transparent;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    width: 28px;
+    height: 28px;
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+}
+
+/* ── User Greeting ───────────────────────────────────────────── */
+.userGreeting {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.875rem 1.25rem;
+    margin: 0.75rem 0.75rem 0;
+    background: var(--grad-card);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-light);
+    animation: fadeIn 0.4s ease;
+}
+
+.userAvatar {
+    width: 36px;
+    height: 36px;
+    background: var(--grad-hero);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+    font-weight: 700;
+    font-size: 0.95rem;
+    flex-shrink: 0;
+}
+
+.userInfo {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.userName {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.userStreak {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 1px;
+}
+
+/* ── Navigation ──────────────────────────────────────────────── */
+.nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.75rem 0.75rem;
+    flex: 1;
+    overflow-y: auto;
+    margin-top: 0.5rem;
+}
+
+.navItem {
+    display: flex;
+    align-items: center;
+    padding: 0.72rem 1.15rem;
+    border-radius: var(--radius-lg);
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    transition: all var(--transition-base);
+    position: relative;
+    overflow: hidden;
+}
+
+.navItem:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    transform: translateX(2px);
+}
+
+.navItemActive {
+    background: linear-gradient(135deg, rgba(123,140,222,0.15), rgba(110,198,198,0.12));
+    color: var(--me-blue);
+    font-weight: 600;
+    border: 1px solid rgba(123,140,222,0.2);
+}
+
+.navIndicator {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 3px;
+    height: 0;
+    background: var(--grad-teal);
+    border-radius: 0 2px 2px 0;
+    transition: height var(--transition-spring);
+}
+
+.navItemActive .navIndicator {
+    height: 60%;
+}
+
+.navLabel {
+    flex: 1;
+}
+
+/* ── Sidebar Bottom ──────────────────────────────────────────── */
+.sidebarBottom {
+    padding: 0.75rem;
+    border-top: 1px solid var(--border-light);
+}
+
+.themeToggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    padding: 0.6rem 1rem;
+    background: transparent;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all var(--transition-base);
+    font-family: var(--font-sans);
+    margin-bottom: 0.5rem;
+}
+
+.themeToggle:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.themeLabel {
+    font-size: 0.82rem;
+}
+
+.disclaimer {
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    text-align: center;
+    line-height: 1.4;
+    padding: 0 0.5rem;
+}
+
+/* ── Mobile Header & Drawer ──────────────────────────────────── */
+.mobileHeader {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 56px;
+    padding: 0 1rem;
+    background: var(--bg-sidebar);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--border-light);
+    z-index: 95;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.menuBtn,
+.mobileThemeBtn {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-light);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 1.05rem;
+}
+
+.mobileBrand {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+}
+
+.mobileBrandIcon {
+    font-size: 1.15rem;
+}
+
+.drawerBackdrop {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    .mobileHeader {
+        display: flex;
+    }
+
+    .drawerBackdrop {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(9, 11, 24, 0.55);
+        z-index: 98;
+    }
+
+    .sidebar {
+        width: min(260px, 82vw);
+        transform: translateX(-100%);
+        z-index: 120;
+    }
+
+    .sidebarMobileOpen {
+        transform: translateX(0);
+    }
+
+    .drawerCloseBtn {
+        display: flex;
+    }
+}

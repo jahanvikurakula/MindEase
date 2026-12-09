@@ -1,0 +1,61 @@
+.strip {
+    display: flex;
+    gap: 0.5rem;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 0.75rem 0 0.5rem;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    flex-wrap: nowrap;
+}
+
+.strip::-webkit-scrollbar {
+    display: none;
+}
+
+.pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.875rem;
+    background: var(--bg-glass);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-full);
+    cursor: pointer;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: all var(--transition-spring);
+    box-shadow: var(--shadow-xs);
+}
+
+.pill:hover {
+    background: linear-gradient(135deg, rgba(123,140,222,0.12), rgba(110,198,198,0.12));
+    border-color: var(--border-medium);
+    color: var(--text-primary);
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-sm);
+}
+
+.pill:active {
+    transform: translateY(0) scale(0.97);
+}
+
+.pillIcon {
+    font-size: 1rem;
+    transition: transform var(--transition-spring);
+}
+
+.pill:hover .pillIcon {
+    transform: scale(1.2);
+}
+
+.pillLabel {
+    line-height: 1;
+}

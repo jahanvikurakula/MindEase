@@ -1,0 +1,398 @@
+.landing {
+    padding: 2rem 2rem 3rem;
+    width: 100%;
+    max-width: 1100px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2rem;
+}
+
+/* ── Hero ─────────────────────────────────────────────────── */
+.hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 2rem;
+    padding: 3rem 0 1.5rem;
+    animation: fadeInUp 0.6s ease;
+}
+
+.heroContent {
+    flex: 1;
+    max-width: 560px;
+}
+
+.heroBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.875rem;
+    background: rgba(110,198,198,0.12);
+    border: 1px solid rgba(110,198,198,0.3);
+    border-radius: var(--radius-full);
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--me-teal-dark);
+    margin-bottom: 1.25rem;
+    animation: slideInLeft 0.5s ease;
+}
+
+.heroTitle {
+    font-family: var(--font-display);
+    font-size: clamp(1.8rem, 3.5vw, 2.6rem);
+    font-weight: 800;
+    line-height: 1.15;
+    color: var(--text-primary);
+    margin-bottom: 1rem;
+}
+
+.heroTitleAccent {
+    background: var(--grad-teal);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    display: block;
+}
+
+.heroSubtitle {
+    font-size: 1.05rem;
+    color: var(--text-secondary);
+    line-height: 1.7;
+    margin-bottom: 2rem;
+}
+
+.heroActions {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.ctaBtn {
+    font-size: 0.95rem;
+}
+
+/* ── Hero Visual ──────────────────────────────────────────── */
+.heroVisual {
+    position: relative;
+    width: 220px;
+    height: 220px;
+    flex-shrink: 0;
+}
+
+.heroOrb {
+    width: 180px;
+    height: 180px;
+    background: var(--grad-teal);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 20px;
+    box-shadow: 0 8px 40px rgba(110,198,198,0.4), 0 0 60px rgba(123,140,222,0.2);
+    animation: breathe-expand 4s ease-in-out infinite;
+}
+
+.heroOrbInner {
+    font-size: 5rem;
+    filter: drop-shadow(0 4px 8px rgba(0,0,0,0.1));
+}
+
+.heroOrbRing1 {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    border: 2px solid rgba(110,198,198,0.25);
+    border-radius: 50%;
+    animation: breathe-expand 4s ease-in-out infinite 0.5s;
+}
+
+.heroOrbRing2 {
+    position: absolute;
+    top: -15px; left: -15px; right: -15px; bottom: -15px;
+    border: 1px solid rgba(123,140,222,0.15);
+    border-radius: 50%;
+    animation: breathe-expand 4s ease-in-out infinite 1s;
+}
+
+/* ── Mood Widget ──────────────────────────────────────────── */
+.moodWidget {
+    padding: 1.5rem;
+}
+
+.moodWidgetHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+}
+
+.moodWidgetHeader h3 {
+    font-size: 1rem;
+    color: var(--text-primary);
+}
+
+.moodOptions {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+.moodBtn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.875rem 1.25rem;
+    background: var(--bg-tertiary);
+    border: 2px solid transparent;
+    border-radius: var(--radius-lg);
+    cursor: pointer;
+    transition: all var(--transition-spring);
+    min-width: 80px;
+    font-family: var(--font-sans);
+}
+
+.moodBtn:hover {
+    transform: translateY(-3px);
+    border-color: var(--border-medium);
+    box-shadow: var(--shadow-sm);
+}
+
+.moodBtnActive {
+    background: linear-gradient(135deg, rgba(110,198,198,0.15), rgba(123,140,222,0.15));
+    border-color: var(--me-teal);
+    box-shadow: 0 4px 15px rgba(110,198,198,0.25);
+}
+
+.moodBtnEmoji {
+    font-size: 1.8rem;
+    transition: transform var(--transition-spring);
+}
+
+.moodBtn:hover .moodBtnEmoji {
+    transform: scale(1.2);
+}
+
+.moodBtnLabel {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.moodSaved {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.moodSavedEmoji {
+    font-size: 3rem;
+    animation: pulse 2s ease-in-out infinite;
+}
+
+.moodSaved p {
+    font-size: 0.95rem;
+    color: var(--text-secondary);
+}
+
+/* ── Affirmation ──────────────────────────────────────────── */
+.affirmation {
+    background: var(--grad-mood);
+    border-radius: var(--radius-xl);
+    padding: 1.5rem 2rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+[data-theme="dark"] .affirmation {
+    background: linear-gradient(135deg, rgba(168,237,234,0.08) 0%, rgba(254,214,227,0.08) 100%);
+    border: 1px solid var(--border-light);
+}
+
+.affirmationQuote {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex: 1;
+}
+
+.affirmationIcon {
+    font-size: 1.4rem;
+    flex-shrink: 0;
+}
+
+.affirmationText {
+    font-size: 1rem;
+    font-style: italic;
+    color: var(--text-primary);
+    line-height: 1.5;
+    font-weight: 500;
+}
+
+.affirmationLabel {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--me-teal-dark);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    background: rgba(255,255,255,0.5);
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-full);
+    white-space: nowrap;
+}
+
+[data-theme="dark"] .affirmationLabel {
+    color: var(--me-teal-light);
+    background: rgba(255,255,255,0.08);
+}
+
+/* ── Features ─────────────────────────────────────────────── */
+.features {
+    padding: 1rem 0;
+}
+
+.sectionTitle {
+    font-size: 1.5rem;
+    text-align: center;
+    margin-bottom: 1.5rem;
+    color: var(--text-primary);
+}
+
+.featuresGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 1rem;
+}
+
+.featureCard {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.featureIcon {
+    font-size: 2rem;
+    margin-bottom: 0.25rem;
+}
+
+.featureCard h4 {
+    font-size: 0.95rem;
+    color: var(--text-primary);
+    font-weight: 700;
+}
+
+.featureCard p {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    line-height: 1.6;
+}
+
+/* ── Stats Row ────────────────────────────────────────────── */
+.statsRow {
+    display: flex;
+    gap: 1rem;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+.statCard {
+    flex: 1;
+    min-width: 120px;
+    max-width: 180px;
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    text-align: center;
+}
+
+.statValue {
+    font-size: 1.5rem;
+    font-weight: 800;
+    font-family: var(--font-display);
+    color: var(--text-primary);
+}
+
+.statLabel {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+/* ── Disclaimer ───────────────────────────────────────────── */
+.disclaimer {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    text-align: center;
+    line-height: 1.6;
+    padding: 1rem 1.5rem;
+    background: rgba(240,184,200,0.08);
+    border: 1px solid rgba(240,184,200,0.2);
+    border-radius: var(--radius-lg);
+}
+
+.disclaimer strong {
+    color: var(--text-secondary);
+}
+
+/* ── Responsive ───────────────────────────────────────────── */
+@media (max-width: 768px) {
+    .landing {
+        padding: 1.25rem 1.25rem 2rem;
+    }
+
+    .hero {
+        flex-direction: column-reverse;
+        text-align: center;
+        padding-top: 1.5rem;
+    }
+
+    .heroContent {
+        max-width: 100%;
+    }
+
+    .heroActions {
+        justify-content: center;
+    }
+
+    .heroVisual {
+        width: 140px;
+        height: 140px;
+    }
+
+    .heroOrb {
+        width: 110px;
+        height: 110px;
+        margin: 15px;
+    }
+
+    .heroOrbInner {
+        font-size: 3rem;
+    }
+
+    .heroBadge {
+        margin: 0 auto 1rem;
+    }
+
+    .affirmation {
+        flex-direction: column;
+        text-align: center;
+    }
+
+    .affirmationQuote {
+        flex-direction: column;
+        text-align: center;
+    }
+
+    .featuresGrid {
+        grid-template-columns: 1fr;
+    }
+}

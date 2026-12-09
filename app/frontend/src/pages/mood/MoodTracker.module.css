@@ -1,0 +1,378 @@
+.page {
+    padding: 2rem;
+    width: 100%;
+    max-width: 1080px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.pageHeader {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1.5rem;
+    flex-wrap: wrap;
+}
+
+.pageHeader h1 { font-size: 1.7rem; margin-bottom: 0.25rem; }
+.pageHeader p { font-size: 0.9rem; color: var(--text-muted); }
+
+.statsRow {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.statCard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    padding: 0.75rem 1.25rem;
+    min-width: 90px;
+    text-align: center;
+}
+
+.statVal {
+    font-size: 1.25rem;
+    font-weight: 800;
+    font-family: var(--font-display);
+    color: var(--text-primary);
+}
+
+.statLabel {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+}
+
+/* ── Category Switcher ─────────────────────────────────────── */
+.categoryBar {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.categoryBtn {
+    padding: 0.6rem 1.25rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-light);
+    background: var(--bg-card);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all var(--transition-base);
+}
+
+.categoryBtn:hover {
+    border-color: var(--me-blue-light);
+    color: var(--text-primary);
+}
+
+.categoryBtnActive {
+    background: var(--grad-teal);
+    color: var(--text-inverse);
+    border-color: transparent;
+    box-shadow: var(--shadow-sm);
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 1.25rem;
+}
+
+/* ── Log Card ──────────────────────────────────────────────── */
+.logCard {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.logHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.logHeader h3 { font-size: 1.05rem; }
+
+.subLabel {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.moodSelector {
+    display: flex;
+    gap: 0.5rem;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+.moodBtn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.65rem 0.9rem;
+    background: var(--bg-tertiary);
+    border: 2px solid transparent;
+    border-radius: var(--radius-lg);
+    cursor: pointer;
+    transition: all var(--transition-spring);
+    min-width: 68px;
+    font-family: var(--font-sans);
+}
+
+.moodBtn:hover { transform: translateY(-3px); border-color: var(--border-medium); }
+.moodBtnActive { background: rgba(110,198,198,0.08); transform: translateY(-3px); }
+
+.moodEmoji { font-size: 1.5rem; transition: transform var(--transition-spring); }
+.moodBtn:hover .moodEmoji { transform: scale(1.2); }
+.moodLabel { font-size: 0.72rem; font-weight: 600; color: var(--text-secondary); }
+
+.factorsGrid {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    padding: 0.85rem;
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-lg);
+}
+
+.factorRow {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.factorLabelRow {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.factorValue {
+    color: var(--me-teal-dark);
+}
+
+[data-theme="dark"] .factorValue {
+    color: var(--me-teal-light);
+}
+
+.factorSlider {
+    width: 100%;
+    accent-color: var(--me-teal);
+    cursor: pointer;
+}
+
+.noteArea {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.alreadyLogged {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+    padding: 1rem;
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-lg);
+}
+
+.loggedInfo {
+    flex: 1;
+    min-width: 0;
+}
+
+.bigEmoji { font-size: 2.5rem; }
+.noteText { font-size: 0.82rem; color: var(--text-muted); font-style: italic; margin-top: 0.25rem; }
+
+.factorChips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.45rem;
+}
+
+.factorChip {
+    font-size: 0.7rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: var(--radius-full);
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    color: var(--text-secondary);
+}
+
+/* ── Chart Card ────────────────────────────────────────────── */
+.chartCard {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.chartHeader,
+.historyHeaderRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.chartHeader h3,
+.historyCard h3 { font-size: 1rem; }
+
+.toggleGroup {
+    display: inline-flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.miniBtn {
+    padding: 0.3rem 0.7rem;
+    border-radius: var(--radius-full);
+    border: 1px solid var(--border-light);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all var(--transition-fast);
+}
+
+.miniBtnActive {
+    background: var(--grad-teal);
+    color: var(--text-inverse);
+    border-color: transparent;
+}
+
+.insightBox {
+    margin-top: auto;
+    padding: 0.75rem 1rem;
+    border-radius: var(--radius-md);
+    background: rgba(110, 198, 198, 0.1);
+    border: 1px solid rgba(110, 198, 198, 0.25);
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+}
+
+.insightBox span {
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+/* ── History ───────────────────────────────────────────────── */
+.historyCard {
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.historyList {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.historyItem {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.875rem;
+    padding: 0.85rem 1rem;
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-lg);
+    transition: background var(--transition-fast);
+}
+
+.historyItem:hover { background: var(--bg-card); }
+
+.historyEmoji { font-size: 1.4rem; flex-shrink: 0; margin-top: 0.1rem; }
+
+.historyInfo { flex: 1; min-width: 0; }
+
+.historyTop {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.historyTitleGroup {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.historyLabel { font-size: 0.85rem; font-weight: 700; }
+.historyDate { font-size: 0.75rem; color: var(--text-muted); }
+.historyNote { font-size: 0.8rem; color: var(--text-secondary); font-style: italic; margin-top: 0.25rem; }
+
+.deleteBtn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 1.1rem;
+    padding: 0.2rem 0.4rem;
+    border-radius: var(--radius-sm);
+    opacity: 0.6;
+    transition: opacity var(--transition-fast);
+}
+.deleteBtn:hover { opacity: 1; color: var(--crisis-text); }
+
+.emptyState {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 2rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    text-align: center;
+}
+
+/* ── Streak Banner ─────────────────────────────────────────── */
+.streakBanner {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 1.25rem 1.5rem;
+    background: linear-gradient(135deg, rgba(255,230,109,0.15), rgba(255,169,77,0.1));
+    border: 1px solid rgba(255,169,77,0.3);
+    border-radius: var(--radius-xl);
+}
+
+.streakIcon { font-size: 2rem; }
+.streakBanner strong { font-size: 0.95rem; color: var(--text-primary); display: block; }
+.streakBanner p { font-size: 0.82rem; color: var(--text-muted); margin-top: 0.1rem; }
+
+@media (max-width: 820px) {
+    .grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 768px) {
+    .page { padding: 1rem; }
+    .pageHeader { flex-direction: column; }
+    .statsRow { width: 100%; }
+    .statCard { flex: 1; }
+    .categoryBtn { flex: 1; text-align: center; }
+}

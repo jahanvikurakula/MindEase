@@ -1,0 +1,126 @@
+.layout {
+    display: flex;
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    position: relative;
+    overflow: hidden;
+}
+
+.main {
+    margin-left: var(--sidebar-width);
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 24px 32px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    transition: margin-left 0.3s ease;
+}
+
+.content {
+    flex: 1 0 auto;
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+/* ── Persistent Mini Player ── */
+.miniPlayer {
+    position: fixed;
+    right: 20px;
+    bottom: 16px;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.55rem 0.9rem;
+    background: var(--bg-sidebar);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+    border: 1px solid var(--border-medium);
+    border-radius: var(--radius-full);
+    box-shadow: var(--shadow-lg);
+    max-width: min(340px, calc(100vw - 2rem));
+}
+
+.miniInfo {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    min-width: 0;
+    text-decoration: none;
+    color: var(--text-primary);
+}
+
+.miniDisc {
+    font-size: 1.1rem;
+    flex-shrink: 0;
+}
+
+.miniText {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.miniTitle {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.miniCategory {
+    font-size: 0.68rem;
+    color: var(--text-muted);
+}
+
+.miniControls {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-shrink: 0;
+}
+
+.miniBtn,
+.miniPlayBtn {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 1px solid var(--border-light);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    cursor: pointer;
+    font-size: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.miniPlayBtn {
+    background: var(--grad-teal);
+    color: white;
+    border-color: transparent;
+}
+
+/* Mobile: no sidebar margin, account for 56px top mobile bar */
+@media (max-width: 768px) {
+    .main {
+        margin-left: 0;
+        padding: 72px 14px 20px;
+    }
+
+    .miniPlayer {
+        right: 12px;
+        bottom: 12px;
+    }
+}
